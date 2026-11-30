@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Linking, Platform, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Card, Chip, GradientButton, Header, Screen, SectionTitle } from '@/components/ui';
 import { Colors } from '@/constants/theme';
@@ -27,6 +27,7 @@ export default function Profile() {
   const learnedCities = topOf(l.cities);
   const learnedTypes = topOf(l.types);
   const learnedFeatures = topOf(l.features);
+  const needs = describeProfile(profile).split(/ · |, | \/ /).filter(Boolean);
 
   const bgText =
     backgroundStatus === 'active'
@@ -149,14 +150,30 @@ export default function Profile() {
         <Card>
           <SectionTitle>Ce que l’IA a compris</SectionTitle>
           <Text style={styles.meta}>Vos besoins</Text>
-          <Text style={styles.value}>{describeProfile(profile) || 'Pas encore précisés — parlez à l’assistant.'}</Text>
+          {needs.length > 0 ? (
+            <View style={styles.pillList}>
+              {needs.map((need, index) => <View key={`${need}-${index}`} style={styles.infoPill}><Text style={styles.infoPillText}>{need}</Text></View>)}
+            </View>
+          ) : <Text style={styles.value}>Pas encore précisés — parlez à l’assistant.</Text>}
           <Text style={[styles.meta, { marginTop: 12 }]}>Appris de vos swipes</Text>
-          <Text style={styles.value}>
-            {likedIds.size} like{likedIds.size > 1 ? 's' : ''} · {dislikedIds.size} non
-          </Text>
-          {learnedCities.length > 0 && <Text style={styles.value}>Villes : {learnedCities.join(', ')}</Text>}
-          {learnedTypes.length > 0 && <Text style={styles.value}>Types : {learnedTypes.join(', ')}</Text>}
-          {learnedFeatures.length > 0 && <Text style={styles.value}>Atouts : {learnedFeatures.join(', ')}</Text>}
+          <View style={styles.swipeStats}>
+            <View style={styles.swipeStat}>
+              <Ionicons name="heart" size={18} color={Colors.like} />
+              <Text style={styles.swipeStatCount}>{likedIds.size}</Text>
+              <Text style={styles.swipeStatLabel}>aimé{likedIds.size > 1 ? 's' : ''}</Text>
+            </View>
+            <View style={styles.swipeStatDivider} />
+            <View style={styles.swipeStat}>
+              <Ionicons name="close-circle" size={18} color={Colors.textMuted} />
+              <Text style={styles.swipeStatCount}>{dislikedIds.size}</Text>
+              <Text style={styles.swipeStatLabel}>non aimé{dislikedIds.size > 1 ? 's' : ''}</Text>
+            </View>
+          </View>
+          <View style={[styles.pillList, styles.learnedPillList]}>
+            {learnedCities.map((city) => <View key={`city-${city}`} style={styles.infoPill}><Text style={styles.infoPillText}>Ville : {city}</Text></View>)}
+            {learnedTypes.map((type) => <View key={`type-${type}`} style={styles.infoPill}><Text style={styles.infoPillText}>Type : {type}</Text></View>)}
+            {learnedFeatures.map((feature) => <View key={`feature-${feature}`} style={styles.infoPill}><Text style={styles.infoPillText}>Atout : {feature}</Text></View>)}
+          </View>
           <GradientButton
             label="Modifier avec l’assistant"
             icon="sparkles"
@@ -170,9 +187,11 @@ export default function Profile() {
         {isExpoGo && (
           <Text style={[styles.meta, { textAlign: 'center' }]}>Mode aperçu Expo Go</Text>
         )}
-        <GradientButton label="Politique de confidentialité" variant="ghost" icon="document-text-outline" onPress={openPrivacyPolicy} />
         <GradientButton label="Se déconnecter" variant="ghost" icon="log-out-outline" onPress={logout} />
         <GradientButton label="Supprimer mon compte" variant="danger" icon="trash-outline" loading={deleting} onPress={removeAccount} />
+        <Pressable accessibilityRole="link" onPress={openPrivacyPolicy} style={styles.privacyLink}>
+          <Text style={styles.privacyLinkText}>Politique de confidentialité</Text>
+        </Pressable>
       </ScrollView>
     </Screen>
   );
@@ -191,7 +210,18 @@ const styles = StyleSheet.create({
   avatarText: { color: '#fff', fontSize: 24, fontWeight: '800' },
   name: { color: '#fff', fontSize: 18, fontWeight: '700' },
   meta: { color: Colors.textMuted, fontSize: 13 },
+  privacyLink: { alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 12 },
+  privacyLinkText: { color: Colors.textMuted, fontSize: 15, textDecorationLine: 'underline', textAlign: 'center' },
   value: { color: Colors.text, fontSize: 14, marginTop: 4, lineHeight: 20 },
+  pillList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  learnedPillList: { marginTop: 14 },
+  infoPill: { maxWidth: '100%', paddingHorizontal: 13, paddingVertical: 8, borderRadius: 20, backgroundColor: 'rgba(139, 92, 246, 0.22)', borderWidth: 1, borderColor: 'rgba(190, 160, 255, 0.28)' },
+  infoPillText: { color: '#F2E9FF', fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  swipeStats: { flexDirection: 'row', alignItems: 'center', width: '100%', marginTop: 8, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)' },
+  swipeStat: { width: '50%', minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  swipeStatDivider: { position: 'absolute', left: '50%', top: 11, bottom: 11, width: 1, backgroundColor: 'rgba(255,255,255,0.16)' },
+  swipeStatCount: { color: Colors.text, fontSize: 16, fontWeight: '700' },
+  swipeStatLabel: { color: Colors.textMuted, fontSize: 13 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   lineText: { flex: 1, color: Colors.text, fontSize: 14 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

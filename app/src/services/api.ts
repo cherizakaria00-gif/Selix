@@ -9,7 +9,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch as expoFetch } from 'expo/fetch';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
@@ -51,6 +51,26 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+export type SupportRequest = {
+  id: string;
+  user_id?: string;
+  client_name?: string;
+  reason: 'llm_unavailable' | 'unclear_audio';
+  status: 'waiting' | 'active' | 'closed';
+  assigned_to: string | null;
+  created_at: number;
+  updated_at: number;
+};
+export type SupportMessage = {
+  id: string;
+  sender_id: string;
+  sender_role: 'user' | 'commercial' | 'admin';
+  text: string;
+  property_ids: string[];
+  audio_id?: string | null;
+  created_at: number;
+};
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (!API_URL) throw new ApiError(0, 'EXPO_PUBLIC_SELIX_API_URL n’est pas défini.');
@@ -95,6 +115,19 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   return data as T;
 }
+
+export const getSupportRequests = () => request<SupportRequest[]>('GET', '/support');
+export const createSupportRequest = (reason: SupportRequest['reason'], text: string) =>
+  request<SupportRequest>('POST', '/support', { reason, text });
+export const claimSupportRequest = (id: string) => request<SupportRequest>('POST', `/support/${encodeURIComponent(id)}/claim`, {});
+export const closeSupportRequest = (id: string) => request<SupportRequest>('POST', `/support/${encodeURIComponent(id)}/close`, {});
+export const getSupportMessages = (id: string) => request<SupportMessage[]>('GET', `/support/${encodeURIComponent(id)}/messages`);
+export const getSupportHistory = (id: string) => request<ChatMessage[]>('GET', `/support/${encodeURIComponent(id)}/history`);
+export const sendSupportMessage = (id: string, text: string, propertyIds: string[] = [], audioId?: string) =>
+  request<SupportMessage[]>('POST', `/support/${encodeURIComponent(id)}/messages`, { text, propertyIds, audioId });
+export const getSupportProfile = (id: string) => request<Profile>('GET', `/support/${encodeURIComponent(id)}/profile`);
+export const updateSupportProfile = (id: string, patch: SearchCriteria) =>
+  request<Profile>('PATCH', `/support/${encodeURIComponent(id)}/profile`, patch);
 
 /** GET avec repli sur la dernière réponse connue quand le réseau ne répond pas. */
 async function cachedGet<T>(path: string, fallback: T): Promise<T> {
@@ -278,7 +311,12 @@ export function getChat(_userId: string): Promise<ChatMessage[]> {
 }
 
 export async function saveChat(_userId: string, messages: ChatMessage[]) {
-  await request('PUT', '/me/chat', { data: messages.slice(-100) });
+  // Ancien comportement : l'URI locale était sauvegardée même quand elle ne serait plus accessible.
+  // await request('PUT', '/me/chat', { data: messages.slice(-100) });
+  // Le message d'indisponibilité est un état temporaire de la demande de support.
+  const data = messages.filter((message) => !(message.role === 'assistant' && message.text === 'L’assistant est momentanément indisponible. Votre demande a été transmise à un commercial, qui répondra dès que possible.'))
+    .slice(-100).map((message) => message.audioId ? { ...message, audioUri: undefined } : message);
+  await request('PUT', '/me/chat', { data });
 }
 
 export function getConversationContext(): Promise<ConversationContext | null> {
@@ -290,7 +328,9 @@ export function beginProfileEditing(): Promise<ConversationContext> {
 }
 
 export function getSeenPropertyIds(_userId: string): Promise<string[] | null> {
-  return cachedGet<string[] | null>('/me/seen', null);
+  // Ancien comportement : cachedGet pouvait confondre une erreur réseau avec une absence de données.
+  // return cachedGet<string[] | null>('/me/seen', null);
+  return request<string[] | null>('GET', '/me/seen');
 }
 
 export async function saveSeenPropertyIds(_userId: string, ids: string[]) {
@@ -307,6 +347,7 @@ export type ChatRequest = {
   message: string;
   history: { role: ChatMessage['role']; text: string }[];
   position?: Coords;
+  inputMode?: 'text' | 'audio';
 };
 
 export type ChatResponse = {
@@ -318,6 +359,7 @@ export type ChatResponse = {
   allowProfileUpdate?: boolean;
   conversationContext?: ConversationContext;
   profile?: Profile;
+  needsClarification?: boolean;
 };
 
 /** Assistant Claude, appelé par le serveur (la clé API n'est jamais dans l'app). */
@@ -325,8 +367,7 @@ export function postChat(body: ChatRequest): Promise<ChatResponse> {
   return request<ChatResponse>('POST', '/chat', body);
 }
 
-// Envoie l'audio au serveur authentifié pour transcription avant l'appel au chat.
-export async function transcribeAudio(uri: string): Promise<string> {
+async function audioForm(uri: string): Promise<FormData> {
   const form = new FormData();
   if (Platform.OS === 'web') {
     const response = await fetch(uri);
@@ -341,6 +382,26 @@ export async function transcribeAudio(uri: string): Promise<string> {
     const audioFile = new File(uri);
     form.append('audio', audioFile, `selix-recording.${extension}`);
   }
-  const result = await request<{ text: string }>('POST', '/transcribe', form);
+  return form;
+}
+
+export async function uploadConversationAudio(uri: string): Promise<string> {
+  const result = await request<{ id: string }>('POST', '/audio', await audioForm(uri));
+  return result.id;
+}
+
+export async function loadConversationAudio(id: string): Promise<string> {
+  const audio = await request<{ mime: string; data: string }>('GET', `/audio/${encodeURIComponent(id)}`);
+  if (Platform.OS === 'web') return `data:${audio.mime};base64,${audio.data}`;
+  const extension = ({ 'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/wav': 'wav', 'audio/mpeg': 'mp3' } as Record<string, string>)[audio.mime];
+  if (!extension) throw new Error('Format audio non pris en charge.');
+  const file = new File(Paths.cache, `selix-audio-${id}.${extension}`);
+  await file.write(audio.data, { encoding: 'base64' });
+  return file.uri;
+}
+
+// Envoie l'audio au serveur authentifié pour transcription avant l'appel au chat.
+export async function transcribeAudio(uri: string): Promise<string> {
+  const result = await request<{ text: string }>('POST', '/transcribe', await audioForm(uri));
   return result.text;
 }

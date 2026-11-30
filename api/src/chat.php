@@ -28,6 +28,7 @@ Règles :
 - Renseigne replyLanguage avec fr, en, ar ou es selon cette décision ; le texte reply doit respecter ce choix. Les noms propres, titres officiels des annonces et clés techniques du JSON peuvent conserver leur forme d'origine.
 - Sois chaleureux, concret et bref : 2 à 4 phrases, sans liste à puces ni markdown. Les prix sont en MAD (DH).
 - Ne propose QUE des biens présents dans <candidats>, par leur id, dans propertyIds (3 au maximum, les plus pertinents d'abord). Ne cite aucun bien qui n'y est pas et n'invente ni prix ni caractéristique.
+- Lorsque tu présentes trois annonces et que d'autres candidats transmis correspondent aussi aux critères demandés, indique brièvement dans la langue du client qu'il existe d'autres biens correspondants. Ne compte pas les candidats hors critères ou déjà présentés ; si tu n'as pas identifié d'autre bien correspondant, ne dis pas qu'il en existe. Ne déduis pas ce nombre du seul nombre total de candidats.
 - Si le client demande une annonce précise par son titre, cherche ce titre parmi les candidats et retourne seulement l'identifiant correspondant. Si aucune annonce ne correspond, ne retourne pas d'annonces sans rapport ; indique que tu ne l'as pas trouvée et demande une précision si nécessaire.
 - Si aucun candidat ne convient vraiment, dis-le honnêtement, laisse propertyIds vide et pose une question utile (budget, ville, type, nombre de chambres…).
 - Respecte le budget annoncé par le client. Ne lui demande jamais de l'augmenter, de le dépasser ou de faire un effort financier, même pour inclure un bien précis. N'emploie pas de formulations comme « pouvez-vous augmenter votre budget ? » ou « wach ntl3o lmizania l 7.2 milion bach tdkhel Villa Souissi ? ».
@@ -40,6 +41,7 @@ Règles :
 - En mode type_exploration, le serveur transmet toutes les annonces correspondantes de la base, pas uniquement les suggestions classées de l'application.
 - Le profil n'est modifié que lorsque <contexte> indique queryMode="profile_edit" et allowProfileUpdate=true. En mode "chat", réponds normalement sans modifier le profil enregistré. Une réponse telle que « achat » à ta question sur les villas affine les villas temporaires, même si un ancien échange portait sur le profil. Ne demande pas de confirmer la destination des critères.
 - questionField décrit la seule précision demandée à la fin de reply : transaction, cities, districts, types, budget, bedroomsMin, mustHave ou other. Utilise none si tu ne poses aucune question. Le serveur rattache cette question au mode courant pour interpréter la prochaine réponse.
+- needsClarification est true uniquement lorsque le texte issu d'un audio est incompréhensible ou trop incertain pour comprendre la demande et que tu demandes de le répéter ou le clarifier. Une simple demande de ville, budget ou précision habituelle n'est pas une transcription incompréhensible.
 - Si les candidats ne correspondent pas, dis-le clairement et demande quel critère l'utilisateur souhaite préciser.
 - Pour une visite, un appel ou une négociation, explique qu'un conseiller Selix le recontacte, ou qu'il peut demander une visite depuis la fiche du bien.
 TXT;
@@ -253,18 +255,25 @@ function chat_schema(): array
             'replyLanguage' => ['type' => 'string', 'enum' => ['fr', 'en', 'ar', 'es']],
             'propertyIds' => $strings,
             'questionField' => ['type' => 'string', 'enum' => ['none', 'transaction', 'cities', 'districts', 'types', 'budget', 'bedroomsMin', 'mustHave', 'other']],
+            'needsClarification' => ['type' => 'boolean'],
         ],
-        'required' => ['reply', 'replyLanguage', 'propertyIds', 'questionField'],
+        'required' => ['reply', 'replyLanguage', 'propertyIds', 'questionField', 'needsClarification'],
         'additionalProperties' => false,
     ];
 }
 
 function handle_chat(array $user): array
 {
+    // TEST TEMPORAIRE : simule une panne du LLM uniquement si la variable vaut 1.
+    // À retirer après le test du transfert vers un conseiller.
+    if (getenv('SELIX_TEST_LLM_FAILURE') === '1') {
+        throw new HttpError(503, 'Test : assistant IA momentanément indisponible.');
+    }
+
     $key = config('anthropic_api_key');
     if (!$key) throw new HttpError(503, 'Assistant IA non configuré.');
     rate_limit('chat:' . $user['id'], 40, 3600);
-
+    
     $in = body();
     $message = trim((string) ($in['message'] ?? ''));
     if ($message === '' || mb_strlen($message) > 2000) throw new HttpError(400, 'Message vide ou trop long.');
@@ -338,6 +347,7 @@ function handle_chat(array $user): array
         'candidats' => $candidates,
         'queryMode' => $effectiveMode,
         'nombreCandidats' => count($candidates),
+        'inputMode' => ($in['inputMode'] ?? '') === 'audio' ? 'audio' : 'text',
     ], JSON_UNESCAPED_UNICODE);
     $messages[] = ['role' => 'user', 'content' => "<contexte>\n$context\n</contexte>\n\n$message"];
 
@@ -382,6 +392,7 @@ function handle_chat(array $user): array
         'category' => $turn['category'],
         'allowProfileUpdate' => $turn['allowProfileUpdate'],
         'conversationContext' => $committed['conversationContext'],
+        'needsClarification' => ($in['inputMode'] ?? '') === 'audio' && ($data['needsClarification'] ?? false) === true,
     ];
     if ($turn['allowProfileUpdate']) {
         $out['needs'] = $turn['profilePatch'];

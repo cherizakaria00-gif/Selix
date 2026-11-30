@@ -24,9 +24,11 @@ import {
 } from 'react-native';
 
 import { PropertyRow } from '@/components/property-card';
+import { SupportAudio } from '@/components/support-audio';
 import { Header, KeyboardAware, Logo, Screen } from '@/components/ui';
 import { Colors, Radius } from '@/constants/theme';
 import { describeProfile } from '@/services/ai';
+import * as api from '@/services/api';
 import { useApp } from '@/store/app-store';
 import type { ChatMessage } from '@/types';
 
@@ -112,7 +114,7 @@ function AudioPlayback({ uri }: { uri: string }) {
 }
 
 export default function Assistant() {
-  const { user, chat, sendMessage, sendAudioMessage, thinking, properties, profile, score } = useApp();
+  const { user, chat, sendMessage, sendAudioMessage, thinking, properties, profile, score, refreshProfile } = useApp();
   const [text, setText] = useState('');
   const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true, directory: 'document' });
   const recorderState = useAudioRecorderState(recorder, 100);
@@ -120,7 +122,14 @@ export default function Assistant() {
   const [transcribingAudio, setTranscribingAudio] = useState(false);
   const [audioMessage, setAudioMessage] = useState('');
   const [permissionSettingsRequired, setPermissionSettingsRequired] = useState(false);
+  const [supportRequest, setSupportRequest] = useState<api.SupportRequest | null>(null);
+  const [supportMessages, setSupportMessages] = useState<ChatMessage[]>([]);
+  const [answeredSupportRequests, setAnsweredSupportRequests] = useState<{ createdAt: number; firstReplyAt: number }[]>([]);
+  const [supportLoaded, setSupportLoaded] = useState(false);
   const list = useRef<FlatList<ChatMessage>>(null);
+  const refreshProfileRef = useRef(refreshProfile);
+  refreshProfileRef.current = refreshProfile;
+  const hadOpenSupport = useRef(false);
   const followingLatest = useRef(true);
   const scrollGestureActive = useRef(false);
   const criteria = describeProfile(profile);
@@ -136,8 +145,56 @@ export default function Assistant() {
     text: `Bonjour ${user?.name.split(' ')[0] ?? ''}, je suis l’assistant Selix.\nDites-moi ce que vous cherchez (location ou achat, ville, budget, chambres…) et je vous propose les meilleurs biens. J’apprends aussi de vos swipes.`,
     at: 0,
   };
-  const messages = [welcome, ...chat];
-  const latestMessage = chat[chat.length - 1];
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const requests = await api.getSupportRequests();
+        const open = requests.find((r) => r.status === 'waiting' || r.status === 'active') ?? null;
+        if (open || hadOpenSupport.current) await refreshProfileRef.current();
+        hadOpenSupport.current = Boolean(open);
+        const conversations = await Promise.all(requests.map(async (r) => {
+          const items = await api.getSupportMessages(r.id);
+          const firstReply = items.find((m) => m.sender_role === 'commercial' || m.sender_role === 'admin');
+          // Le premier message est déjà dans l'historique de la conversation IA.
+          const messages = items.slice(1).map((m): ChatMessage => ({
+            id: m.id, role: m.sender_role === 'user' ? 'user' : 'assistant',
+            // Ancien affichage : préfixe « Conseiller Selix : » avant chaque réponse.
+            text: m.text, audioId: m.audio_id ?? undefined,
+            propertyIds: m.property_ids, at: Number(m.created_at),
+          }));
+          return { messages, answered: firstReply && r.reason === 'llm_unavailable' ? { createdAt: Number(r.created_at), firstReplyAt: Number(firstReply.created_at) } : null };
+        }));
+        if (!cancelled) {
+          setSupportRequest(open);
+          setSupportMessages(conversations.flatMap((conversation) => conversation.messages));
+          setAnsweredSupportRequests(conversations.flatMap((conversation) => conversation.answered ? [conversation.answered] : []));
+          setSupportLoaded(true);
+        }
+      } catch {
+        if (!cancelled) setSupportLoaded(true);
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => { void refresh(); }, 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [user?.id]);
+
+  // Ancien affichage : const conversation = [...chat, ...supportMessages].sort((a, b) => a.at - b.at);
+  const unavailableText = 'L’assistant est momentanément indisponible. Votre demande a été transmise à un commercial, qui répondra dès que possible.';
+  const pendingNotice: ChatMessage[] = supportRequest && supportRequest.reason === 'llm_unavailable'
+    && !answeredSupportRequests.some(({ createdAt }) => createdAt === Number(supportRequest.created_at))
+    && !chat.some((message) => message.role === 'assistant' && message.text === unavailableText
+      && Math.abs(message.at - Number(supportRequest.created_at)) <= 120000)
+    ? [{ id: `support-notice-${supportRequest.id}`, role: 'assistant', text: unavailableText, at: Number(supportRequest.created_at) + 1 }]
+    : [];
+  const conversation = [...chat, ...supportMessages, ...pendingNotice].filter((message) => {
+    if (message.role !== 'assistant' || message.text !== unavailableText) return true;
+    return !answeredSupportRequests.some(({ createdAt, firstReplyAt }) => message.at >= createdAt - 5000 && message.at <= createdAt + 120000 && firstReplyAt >= createdAt);
+  }).sort((a, b) => a.at - b.at);
+  const messages = [welcome, ...conversation];
+  const latestMessage = conversation[conversation.length - 1];
   const latestAssistantId = latestMessage?.role === 'assistant' ? latestMessage.id : null;
 
   useEffect(() => {
@@ -154,7 +211,7 @@ export default function Assistant() {
   }
 
   async function send(value = text) {
-    if (thinking || transcribingAudio) return;
+    if (thinking || transcribingAudio || !supportLoaded) return;
     if (recordingAudio || recorderState.isRecording) {
       setRecordingAudio(false);
       setTranscribingAudio(true);
@@ -166,7 +223,21 @@ export default function Assistant() {
         await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
         setText('');
         Keyboard.dismiss();
-        await sendAudioMessage(uri);
+        if (supportRequest) {
+          // Ancien comportement : seul le texte transcrit était transmis au commercial.
+          // const transcript = (await api.transcribeAudio(uri)).trim();
+          // const items = await api.sendSupportMessage(supportRequest.id, transcript);
+          const audioId = await api.uploadConversationAudio(uri);
+          const items = await api.sendSupportMessage(supportRequest.id, '', [], audioId);
+          setSupportMessages((previous) => [...previous.filter((m) => !items.some((v) => v.id === m.id)),
+            ...items.slice(1).map((m): ChatMessage => ({
+              id: m.id, role: m.sender_role === 'user' ? 'user' : 'assistant',
+              text: m.text, audioId: m.audio_id ?? undefined,
+              propertyIds: m.property_ids, at: Number(m.created_at),
+            }))]);
+        } else {
+          await sendAudioMessage(uri);
+        }
       } catch (error) {
         setAudioMessage(error instanceof Error ? error.message : 'Impossible de traiter cet enregistrement.');
         await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => undefined);
@@ -177,9 +248,29 @@ export default function Assistant() {
       return;
     }
     if (!value.trim()) return;
-    setText('');
+    // Ancien comportement : le champ était vidé seulement après la réponse du serveur.
+    // setText('');
+    setText((current) => current === value ? '' : current);
     Keyboard.dismiss();
-    await sendMessage(value.trim());
+    try {
+      if (supportRequest) {
+        const items = await api.sendSupportMessage(supportRequest.id, value.trim());
+        setSupportMessages((previous) => [...previous.filter((m) => !items.some((v) => v.id === m.id)),
+          ...items.slice(1).map((m): ChatMessage => ({
+            id: m.id, role: m.sender_role === 'user' ? 'user' : 'assistant',
+            text: m.text, audioId: m.audio_id ?? undefined,
+            propertyIds: m.property_ids, at: Number(m.created_at),
+          }))]);
+      } else {
+        await sendMessage(value.trim());
+        await api.getSupportRequests()
+          .then((requests) => setSupportRequest(requests.find((r) => r.status === 'waiting' || r.status === 'active') ?? null))
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      if (supportRequest) setText((current) => current || value);
+      setAudioMessage(`L’envoi n’a pas pu être confirmé. ${error instanceof Error ? error.message : ''}`.trim());
+    }
   }
 
   async function toggleAudioRecording() {
@@ -219,7 +310,7 @@ export default function Assistant() {
             </View>
             <View>
               <Text style={styles.name}>Assistant Selix</Text>
-              <Text style={styles.status}>● IA immobilière · en ligne</Text>
+              <Text style={styles.status}>{supportRequest ? '● Assistance humaine' : '● IA immobilière · en ligne'}</Text>
             </View>
           </View>
         }
@@ -267,11 +358,11 @@ export default function Assistant() {
             onLayout={scrollToLatestIfFollowing}
             renderItem={({ item }) => (
               <View style={{ gap: 8 }}>
-                <View style={[styles.bubble, item.role === 'user' ? styles.mine : styles.theirs]}>
-                  {item.audioUri
-                    ? <AudioPlayback uri={item.audioUri} />
+                {(!!item.audioId || !!item.audioUri || !!item.text.trim() || !item.propertyIds?.length) && <View style={[styles.bubble, item.role === 'user' ? styles.mine : styles.theirs]}>
+                  {item.audioUri ? <AudioPlayback uri={item.audioUri} /> : item.audioId
+                    ? <SupportAudio audioId={item.audioId} />
                     : <Text style={styles.bubbleText}>{preserveLtrNumberOrder(item.text)}</Text>}
-                </View>
+                </View>}
                 {item.propertyIds?.map((id) => {
                   const p = properties.find((x) => x.id === id);
                   return p ? <PropertyRow key={id} property={p} score={score(p).score} /> : null;
@@ -402,7 +493,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  audioPlaybackDetails: { flex: 1, gap: 4 },
+  audioPlaybackDetails: { flex: 1, gap: 4, transform: [{ translateY: Platform.OS === 'web' ? 10 : 6 }] },
   audioWaveform: { height: 25, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 2 },
   audioWaveBar: { width: 3, borderRadius: 2 },
   audioDuration: { color: '#fff', fontSize: 11 },

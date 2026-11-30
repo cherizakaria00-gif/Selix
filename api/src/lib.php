@@ -37,7 +37,11 @@ function new_id(string $prefix): string
 
 // ---------- Base de données ----------
 
-const SCHEMA_VERSION = 3;
+// Ancienne version : const SCHEMA_VERSION = 3;
+// Ancienne version : const SCHEMA_VERSION = 4;
+// La v5 a pu être appliquée avant l'ajout de selix_support_audio : rejouer la création en v6.
+// Ancienne version : const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 /** Comptes créés et gérés par le super admin (les clients s'inscrivent seuls, l'admin vient du seed). */
 const STAFF_ROLES = ['commercial', 'promoteur'];
@@ -100,6 +104,19 @@ function migrate(PDO $pdo): void
             token VARCHAR(255) PRIMARY KEY, user_id VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS selix_rate (
             k VARCHAR(190) PRIMARY KEY, start BIGINT NOT NULL, n INT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS selix_support_requests (
+            id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(64) NOT NULL,
+            assigned_to VARCHAR(64) NULL, reason VARCHAR(32) NOT NULL,
+            status VARCHAR(20) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS selix_support_messages (
+            id VARCHAR(64) PRIMARY KEY, request_id VARCHAR(64) NOT NULL,
+            sender_id VARCHAR(64) NOT NULL, sender_role VARCHAR(20) NOT NULL,
+            text TEXT NOT NULL, property_ids TEXT NULL, created_at BIGINT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS selix_audio (
+            id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(64) NOT NULL,
+            mime VARCHAR(80) NOT NULL, content LONGBLOB NOT NULL, created_at BIGINT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS selix_support_audio (
+            message_id VARCHAR(64) PRIMARY KEY, audio_id VARCHAR(64) NOT NULL)',
     ];
     foreach ($statements as $sql) $pdo->exec($sql);
 
