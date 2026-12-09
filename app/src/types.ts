@@ -140,5 +140,7 @@ export type ChatMessage = {
   propertyIds?: string[];
   /** URI locale de l'audio ; le texte transcrit reste disponible pour le contexte LLM. */
   audioUri?: string;
+  /** Identifiant de l'enregistrement conservé par l'API. */
+  audioId?: string;
   at: number;
 };

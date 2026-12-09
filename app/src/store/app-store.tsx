@@ -66,6 +66,7 @@ type AppState = {
   /** Enregistre d'abord le message audio, puis le transcrit et l'envoie à l'assistant. */
   sendAudioMessage: (audioUri: string) => Promise<void>;
   updateProfile: (patch: Partial<Profile>) => Promise<void>;
+  refreshProfile: () => Promise<void>;
   enableLocation: () => Promise<boolean>;
   /** À appeler seulement après l'écran d'explication du profil. */
   enableBackgroundLocation: () => Promise<void>;
@@ -115,6 +116,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const profileRef = useRef<Profile>(profile);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [conversationContext, setConversationContext] = useState<ConversationContext>(emptyConversationContext);
+  const audioClarificationAttempts = useRef(0);
   const [thinking, setThinking] = useState(false);
   const [position, setPosition] = useState<Coords | null>(null);
   const [locationGranted, setLocationGranted] = useState(false);
@@ -164,11 +166,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setConversationContext(context ?? emptyConversationContext());
     if (u.role === 'user' && Platform.OS !== 'web') {
       setLocationGranted(await getForegroundPermission());
+    }
+    // Ancienne procédure : l'enregistrement du token était réservé au rôle « user ».
+    if (['user', 'admin', 'commercial'].includes(u.role) && Platform.OS !== 'web') {
       if (await setupNotifications()) {
         const token = await getPushToken();
         if (token) {
-          await api.registerPushToken(token).catch(() => undefined);
-          pushTokenRef.current = token;
+          // Ancien comportement : le token était marqué comme enregistré même si l'API échouait.
+          // await api.registerPushToken(token).catch(() => undefined);
+          // pushTokenRef.current = token;
+          try {
+            await api.registerPushToken(token);
+            pushTokenRef.current = token;
+          } catch (error) {
+            console.warn('[Selix notifications] Impossible d’enregistrer le token push :', error);
+          }
         }
       }
     }
@@ -260,7 +272,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // ---- « Un nouveau bien correspond à vos besoins » ----
   const notifyFreshMatches = useEffectEvent(async (u: User, props: Property[]) => {
     const seen = await api.getSeenPropertyIds(u.id);
-    const seenIds = seen ?? [];
+    // Ancien comportement : une liste absente était traitée comme vide et toutes les annonces semblaient nouvelles.
+    // const seenIds = seen ?? [];
+    if (seen === null) {
+      await api.saveSeenPropertyIds(u.id, props.map((p) => p.id));
+      return;
+    }
+    const seenIds = seen;
     const fresh = props.filter((p) => !seenIds.includes(p.id) && p.status === 'disponible');
     // Avec un token push, le serveur a déjà prévenu ce client : pas de doublon local.
     const matches = (pushTokenRef.current ? [] : fresh)
@@ -375,6 +393,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     async sendMessage(text) {
       if (!user || thinking || !text.trim()) return;
+      audioClarificationAttempts.current = 0;
       const userMsg: ChatMessage = { id: api.uid('m'), role: 'user', text: text.trim(), at: Date.now() };
       const history = [...chat, userMsg];
       setChat(history);
@@ -411,12 +430,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let persistableHistory = visibleHistory;
       setThinking(true);
       try {
+        const audioId = await api.uploadConversationAudio(audioUri);
+        userMsg.audioId = audioId;
+        persistableHistory = [...chat, userMsg];
+        await api.saveChat(user.id, persistableHistory);
         const transcript = (await api.transcribeAudio(audioUri)).trim();
         if (!transcript) throw new Error('Aucune parole détectée dans cet enregistrement.');
         const historyWithTranscript = [...chat, { ...userMsg, text: transcript }];
         persistableHistory = historyWithTranscript;
         setChat(historyWithTranscript);
-        const out = await askAssistant({ text: transcript, history: chat, profile: profileRef.current, properties, dislikedIds, position, conversationContext });
+        const out = await askAssistant({ text: transcript, history: chat, profile: profileRef.current, properties, dislikedIds, position, conversationContext, inputMode: 'audio' });
+        audioClarificationAttempts.current = out.needsClarification ? audioClarificationAttempts.current + 1 : 0;
+        if (audioClarificationAttempts.current >= 2 && !out.supportRequest) {
+          await api.createSupportRequest('unclear_audio', transcript);
+          out.reply = 'Votre demande a été transmise à un commercial, qui vous répondra dès que possible.';
+          out.propertyIds = [];
+          audioClarificationAttempts.current = 0;
+        }
         if (out.conversationContext) setConversationContext(out.conversationContext);
         if (out.allowProfileUpdate) {
           profileRef.current = normalizeProfile(out.profile);
@@ -442,6 +472,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     async updateProfile(patch) {
       await persistProfile({ ...profileRef.current, ...patch });
+    },
+
+    async refreshProfile() {
+      if (!user) return;
+      const next = normalizeProfile(await api.getProfile(user.id));
+      if (JSON.stringify(next) !== JSON.stringify(profileRef.current)) {
+        profileRef.current = next;
+        setProfile(next);
+      }
     },
 
     async enableLocation() {

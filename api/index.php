@@ -13,6 +13,7 @@ require __DIR__ . '/vendor/autoload.php';
 require __DIR__ . '/src/lib.php';
 require __DIR__ . '/src/push.php';
 require __DIR__ . '/src/chat-context.php';
+require __DIR__ . '/src/support.php';
 require __DIR__ . '/src/chat.php';
 require __DIR__ . '/src/transcribe.php';
 require __DIR__ . '/src/spaces.php';
@@ -288,6 +289,43 @@ function route(string $method, string $path): mixed
         case ['GET', 'me', 1]:
             return require_user();
 
+        case ['POST', 'audio', 1]:
+            $u = require_role('user');
+            $file = $_FILES['audio'] ?? null;
+            if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new HttpError(400, 'Audio non reçu ou trop volumineux.');
+            $size = (int) ($file['size'] ?? 0);
+            if ($size < 1 || $size > 10 * 1024 * 1024) throw new HttpError(413, 'Audio vide ou supérieur à 10 Mo.');
+            $path = (string) ($file['tmp_name'] ?? '');
+            if (!is_uploaded_file($path)) throw new HttpError(400, 'Fichier audio invalide.');
+            $extension = strtolower(pathinfo((string) ($file['name'] ?? ''), PATHINFO_EXTENSION));
+            $mimeTypes = ['m4a' => 'audio/mp4', 'mp4' => 'audio/mp4', 'webm' => 'audio/webm', 'ogg' => 'audio/ogg', 'wav' => 'audio/wav', 'mp3' => 'audio/mpeg'];
+            if (!isset($mimeTypes[$extension])) throw new HttpError(415, 'Format audio non pris en charge.');
+            $bytes = file_get_contents($path);
+            if ($bytes === false || strlen($bytes) !== $size) throw new HttpError(400, 'Lecture audio impossible.');
+            $audioId = new_id('audio');
+            $stmt = db()->prepare('INSERT INTO selix_audio (id, user_id, mime, content, created_at) VALUES (?, ?, ?, ?, ?)');
+            $stmt->bindValue(1, $audioId);
+            $stmt->bindValue(2, $u['id']);
+            $stmt->bindValue(3, $mimeTypes[$extension]);
+            $stmt->bindValue(4, $bytes, PDO::PARAM_LOB);
+            $stmt->bindValue(5, now_ms());
+            $stmt->execute();
+            return ['id' => $audioId];
+
+        case ['GET', 'audio', 2]:
+            $u = require_user();
+            header('Cache-Control: private, no-store');
+            $audio = q('SELECT user_id, mime, content FROM selix_audio WHERE id = ?', [$id])->fetch();
+            if (!$audio) throw new HttpError(404, 'Audio introuvable.');
+            $allowed = $u['role'] === 'admin' || ($u['role'] === 'user' && $audio['user_id'] === $u['id']);
+            if (!$allowed && $u['role'] === 'commercial') {
+                $allowed = (bool) q("SELECT 1 FROM selix_support_requests WHERE user_id = ? AND assigned_to = ? AND status = 'active' LIMIT 1", [$audio['user_id'], $u['id']])->fetchColumn();
+            }
+            if (!$allowed) throw new HttpError(403, 'Accès à cet audio refusé.');
+            $content = is_resource($audio['content']) ? stream_get_contents($audio['content']) : $audio['content'];
+            if (!is_string($content)) throw new HttpError(500, 'Lecture audio impossible.');
+            return ['mime' => $audio['mime'], 'data' => base64_encode($content)];
+
         case ['GET', 'users', 1]:
             $u = current_user();
             if (($u['role'] ?? null) !== 'admin') return [];
@@ -328,6 +366,9 @@ function route(string $method, string $path): mixed
             // rend ses leads : ils retournent dans la liste « à assigner ».
             if ($disabled) q('DELETE FROM selix_tokens WHERE user_id = ?', [$id]);
             if ($disabled || $role !== 'commercial') q('UPDATE selix_leads SET assigned_to = NULL WHERE assigned_to = ?', [$id]);
+            if ($disabled || $role !== 'commercial') {
+                q("UPDATE selix_support_requests SET assigned_to = NULL, status = 'waiting', updated_at = ? WHERE assigned_to = ? AND status = 'active'", [now_ms(), $id]);
+            }
             return public_user(q('SELECT * FROM selix_users WHERE id = ?', [$id])->fetch());
 
         // --- Biens : lecture publique des biens publiés, écriture admin et promoteurs ---
@@ -510,10 +551,15 @@ function route(string $method, string $path): mixed
         case ['DELETE', 'me', 1]:
             $u = require_user();
             if ($u['role'] !== 'user') throw new HttpError(403, 'Ce compte est géré par le super admin.');
+            q('DELETE FROM selix_support_audio WHERE message_id IN (SELECT m.id FROM selix_support_messages m JOIN selix_support_requests r ON r.id = m.request_id WHERE r.user_id = ?)', [$u['id']]);
+            q('DELETE FROM selix_audio WHERE user_id = ?', [$u['id']]);
+            q('DELETE FROM selix_support_messages WHERE request_id IN (SELECT id FROM selix_support_requests WHERE user_id = ?)', [$u['id']]);
+            q('DELETE FROM selix_support_requests WHERE user_id = ?', [$u['id']]);
             foreach (['selix_leads', 'selix_swipes', 'selix_docs', 'selix_push_tokens'] as $table) {
                 q("DELETE FROM $table WHERE user_id = ?", [$u['id']]);
             }
             q('DELETE FROM selix_rate WHERE k = ? OR k LIKE ?', ['pwd:' . $u['id'], 'login:%:' . $u['email']]);
+            q('DELETE FROM selix_rate WHERE k = ?', ['support:' . $u['id']]);
             q('DELETE FROM selix_users WHERE id = ?', [$u['id']]);
             q('DELETE FROM selix_tokens WHERE user_id = ?', [$u['id']]);
             return ['ok' => true];
@@ -544,6 +590,64 @@ function route(string $method, string $path): mixed
             $u = require_user();
             q('DELETE FROM selix_push_tokens WHERE token = ? AND user_id = ?', [$id, $u['id']]);
             return ['ok' => true];
+
+        case ['GET', 'support', 1]:
+            return support_list_requests(require_user());
+        case ['POST', 'support', 1]:
+            $u = require_user();
+            rate_limit('support:' . $u['id'], 20, 3600);
+            $reason = str_field($in, 'reason', 32);
+            $text = str_field($in, 'text', 2000);
+            $pdo = db();
+            $pdo->beginTransaction();
+            try {
+                $support = support_create_request($u, $reason);
+                support_add_message($u, $support['id'], $text, []);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+            after_response(fn() => notify_support_request($support['id']));
+            return $support;
+        case ['GET', 'support', 3]:
+            $u = require_user();
+            if ($seg[2] === 'messages') return support_messages($u, $id);
+            if ($seg[2] === 'history') return support_chat_history($u, $id);
+            if ($seg[2] === 'profile') return support_profile($u, $id);
+            break;
+        case ['PATCH', 'support', 3]:
+            $u = require_user();
+            if ($seg[2] === 'profile') {
+                $profile = support_profile($u, $id, $in);
+                $support = support_request_for($u, $id);
+                after_response(fn() => notify_support_reply($id, $support['user_id']));
+                return $profile;
+            }
+            break;
+        case ['POST', 'support', 3]:
+            $u = require_user();
+            if ($seg[2] === 'claim') return support_claim_request($u, $id);
+            if ($seg[2] === 'close') return support_close_request($u, $id);
+            if ($seg[2] === 'messages') {
+                $ids = $in['propertyIds'] ?? [];
+                if (!is_array($ids)) throw new HttpError(400, 'Annonces invalides.');
+                $audioId = isset($in['audioId']) ? str_field($in, 'audioId', 64) : null;
+                $pdo = db();
+                $pdo->beginTransaction();
+                try {
+                    $messages = support_add_message($u, $id, (string) ($in['text'] ?? ''), $ids, $audioId);
+                    $pdo->commit();
+                } catch (Throwable $error) {
+                    if ($pdo->inTransaction()) $pdo->rollBack();
+                    throw $error;
+                }
+                $support = support_request_for($u, $id);
+                $recipient = $u['role'] === 'user' ? $support['assigned_to'] : $support['user_id'];
+                if ($recipient) after_response(fn() => notify_support_reply($id, $recipient));
+                return $messages;
+            }
+            break;
 
         case ['POST', 'chat', 1]:
             return handle_chat(require_user());

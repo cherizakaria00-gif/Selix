@@ -88,10 +88,14 @@ export async function notifyNewMatch(property: Property, score: number) {
 export async function getPushToken(): Promise<string | null> {
   if (!Notifications || !Device.isDevice) return null;
   const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-  if (!projectId) return null;
+  if (!projectId) {
+    console.warn('[Selix notifications] Identifiant du projet EAS introuvable.');
+    return null;
+  }
   try {
     return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  } catch {
+  } catch (error) {
+    console.warn('[Selix notifications] Impossible d’obtenir le token push Expo :', error);
     return null;
   }
 }

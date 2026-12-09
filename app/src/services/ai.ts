@@ -11,7 +11,7 @@
  * Quand l'API Selix est configurée (EXPO_PUBLIC_SELIX_API_URL), la conversation
  * est envoyée au serveur, qui interroge Claude ; hors connexion, le moteur local répond.
  */
-import { API_URL, postChat } from '@/services/api';
+import { API_URL, ApiError, createSupportRequest, postChat, type SupportRequest } from '@/services/api';
 import { distanceKm, type Coords } from '@/services/geo';
 import type { ChatMessage, ConversationContext, Profile, Property, PropertyType, SwipeAction, Transaction } from '@/types';
 import { formatCompact } from '@/utils/format';
@@ -429,6 +429,7 @@ export type AssistantInput = {
   dislikedIds: Set<string>;
   position?: Coords | null;
   conversationContext: ConversationContext;
+  inputMode?: 'text' | 'audio';
 };
 
 export type AssistantOutput = {
@@ -437,6 +438,8 @@ export type AssistantOutput = {
   profile: Profile;
   allowProfileUpdate?: boolean;
   conversationContext?: ConversationContext;
+  supportRequest?: SupportRequest;
+  needsClarification?: boolean;
 };
 
 /** Toute demande qui change le type est temporaire et ne modifie pas le profil enregistré. */
@@ -477,13 +480,20 @@ export async function askAssistant(input: AssistantInput): Promise<AssistantOutp
     try {
       return await askRemote(input);
     } catch (error) {
-      // Hors ligne ou serveur indisponible : le moteur local prend le relais.
-      console.warn('[Selix assistant] API /chat indisponible ; repli sur le moteur local :', error);
+      // Ancienne procédure : return askLocal(input) après toute erreur de /chat.
+      if (error instanceof ApiError && (error.status === 502 || error.status === 503)) {
+        console.warn('[Selix assistant] Transfert au support, raison :', error.message);
+        const supportRequest = await createSupportRequest('llm_unavailable', input.text);
+        return {
+          reply: 'L’assistant est momentanément indisponible. Votre demande a été transmise à un commercial, qui répondra dès que possible.',
+          propertyIds: [], profile: input.profile, supportRequest,
+        };
+      }
+      throw error;
     }
   } else {
-    console.warn('[Selix assistant] EXPO_PUBLIC_SELIX_API_URL est vide ; utilisation du moteur local.');
+    throw new Error('Serveur inaccessible : votre demande n’a pas été transmise.');
   }
-  return askLocal(input);
 }
 
 /**
@@ -497,6 +507,7 @@ async function askRemote(input: AssistantInput): Promise<AssistantOutput> {
     message: input.text,
     history: input.history.slice(-10).map(({ role, text }) => ({ role, text })),
     position: input.position ?? undefined,
+    inputMode: input.inputMode ?? 'text',
   });
   // Le serveur a déjà sauvegardé le profil si et seulement si la destination le permet.
   return {
@@ -505,9 +516,10 @@ async function askRemote(input: AssistantInput): Promise<AssistantOutput> {
     profile: data.allowProfileUpdate && data.profile ? normalizeProfile(data.profile) : input.profile,
     allowProfileUpdate: Boolean(data.allowProfileUpdate && data.profile),
     conversationContext: data.conversationContext,
+    needsClarification: data.needsClarification,
   };
 }
-function askLocal(input: AssistantInput): AssistantOutput {
+export function askLocal(input: AssistantInput): AssistantOutput {
   const { text, history, properties, dislikedIds, position } = input;
   const needs = parseNeeds(text);
   // Le secours local peut suggérer des biens, mais ne modifie jamais le profil durable.

@@ -1,8 +1,10 @@
 import { Redirect } from 'expo-router';
 import { Tabs } from 'expo-router/js-tabs';
+import { useEffect, useState } from 'react';
 
 import { AdminSidebar } from '@/components/admin-sidebar';
 import { tabIcon, tabScreenOptions } from '@/components/tab-bar';
+import { getSupportRequests } from '@/services/api';
 import { useApp } from '@/store/app-store';
 import { isWeb, useIsDesktop } from '@/utils/platform';
 
@@ -16,6 +18,19 @@ import { isWeb, useIsDesktop } from '@/utils/platform';
 export default function StaffLayout() {
   const { user, leads, properties } = useApp();
   const desktop = useIsDesktop();
+  const [urgentCount, setUrgentCount] = useState(0);
+  useEffect(() => {
+    if (user?.role !== 'admin' && user?.role !== 'commercial') return;
+    let active = true;
+    const refresh = () => {
+      void getSupportRequests().then((items) => {
+        if (active) setUrgentCount(items.filter((item) => item.status === 'waiting').length);
+      }).catch(() => undefined);
+    };
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [user?.id, user?.role]);
   if (!user) return <Redirect href={isWeb ? '/login' : '/welcome'} />;
   if (user.role === 'user') return <Redirect href="/match" />;
 
@@ -51,6 +66,10 @@ export default function StaffLayout() {
           tabBarIcon: tabIcon('people'),
           ...hide(role !== 'promoteur'),
         }}
+      />
+      <Tabs.Screen
+        name="urgent"
+        options={{ title: 'Messages urgents', tabBarBadge: urgentCount || undefined, tabBarIcon: tabIcon('chatbubbles'), ...hide(role !== 'promoteur') }}
       />
       <Tabs.Screen
         name="agenda"
