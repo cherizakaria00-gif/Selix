@@ -612,7 +612,7 @@ const styles = StyleSheet.create({
   webScreen: { maxWidth: '100%', paddingHorizontal: 0 },
   overlayHeader: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 2 },
   conversationTop: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 16, marginTop: -4 },
-  headerBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(28,15,47,0.65)' },
+  headerBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(28,15,47,0.65)' },
   backButton: { padding: 8 },
   closeButton: { marginLeft: 4, backgroundColor: Colors.orange, borderWidth: 1, borderColor: Colors.orange, borderRadius: 22, overflow: 'hidden' },
   closeButtonInner: { paddingHorizontal: 13, paddingVertical: 5, alignItems: 'center', justifyContent: 'center' },
