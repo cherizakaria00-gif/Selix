@@ -70,8 +70,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Selix accède à vos photos pour ajouter des images aux biens.",
-          "cameraPermission": false,
-          "microphonePermission": false
+          "cameraPermission": false
         }
       ],
       [
