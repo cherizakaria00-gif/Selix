@@ -95,7 +95,7 @@ function chat_canonical_locations(array $criteria): array
     return $criteria;
 }
 
-/** Prix réalistes en dirhams : un montant annoncé en dehors de ces bornes est probablement dans une autre unité. */
+/** Prix réalistes en dirhams : un montant annoncé en dehors de ces bornes est à faire confirmer. */
 const CHAT_PRICE_RANGES = ['achat' => [100_000, 30_000_000], 'location' => [500, 60_000]];
 
 function chat_price_is_plausible(float $amount, ?string $transaction): bool
@@ -110,17 +110,21 @@ function chat_price_is_plausible(float $amount, ?string $transaction): bool
 /**
  * Convertit en dirhams un budget donné tel que prononcé. Au Maroc, « 90 millions » sans unité désigne
  * le plus souvent des centimes (900 000 DH) et le rial vaut 5 centimes de dirham.
- * L'unité n'est jamais supposée : un montant en millions sans unité, ou irréaliste, n'est pas appliqué
- * et « confirm » liste ses lectures réalistes en dirhams, à faire confirmer au client.
+ * L'unité n'est jamais supposée : un montant en millions sans unité, ou inhabituel même avec son unité,
+ * n'est pas appliqué et « confirm » liste ses lectures en dirhams, à faire confirmer au client.
+ * $accepted : montants en dirhams déjà soumis au client ; ils s'appliquent tels quels, sans reposer la question.
  */
-function chat_resolve_budget(array $criteria, string $unit, ?string $transaction): array
+function chat_resolve_budget(array $criteria, string $unit, ?string $transaction, array $accepted = []): array
 {
     $spoken = array_filter(array_intersect_key($criteria, ['budgetMin' => 1, 'budgetMax' => 1]), static fn($v): bool => $v !== null && $v > 0);
     if (!$spoken) return ['criteria' => $criteria, 'confirm' => []];
     $inDirhams = static fn(int $divisor): array => array_map(static fn($v): float => (float) $v / $divisor, $spoken);
+    $main = (float) max($spoken);
+    $isAccepted = static fn(int $d): bool => in_array($main / $d, array_map('floatval', $accepted), true);
     if ($unit === 'non_precisee') {
-        $main = (float) max($spoken);
         $divisors = $main >= 1_000_000 ? [100, 1] : [1];
+        $known = array_values(array_filter($divisors, $isAccepted));
+        if (count($known) === 1) return ['criteria' => array_replace($criteria, $inDirhams($known[0])), 'confirm' => []];
         $plausible = array_values(array_filter($divisors, static fn(int $d): bool => chat_price_is_plausible($main / $d, $transaction)));
         if ($main >= 1_000_000 || !$plausible) {
             unset($criteria['budgetMin'], $criteria['budgetMax']);
@@ -128,7 +132,19 @@ function chat_resolve_budget(array $criteria, string $unit, ?string $transaction
         }
     }
     $divisor = ['centimes' => 100, 'rials' => 20][$unit] ?? 1;
+    if (!chat_price_is_plausible($main / $divisor, $transaction) && !$isAccepted($divisor)) {
+        unset($criteria['budgetMin'], $criteria['budgetMax']);
+        return ['criteria' => $criteria, 'confirm' => [$inDirhams($divisor)]];
+    }
     return ['criteria' => array_replace($criteria, $inDirhams($divisor)), 'confirm' => []];
+}
+
+/** Montants déjà soumis au client : ceux de la dernière question et le budget de la recherche en cours. */
+function chat_accepted_budgets(array $context): array
+{
+    $amounts = array_intersect_key($context['temporaryCriteria'] ?? [], ['budgetMin' => 1, 'budgetMax' => 1]);
+    foreach ($context['lastQuestion']['montantsProposes'] ?? [] as $proposed) $amounts = array_merge(array_values($amounts), array_values((array) $proposed));
+    return array_values(array_filter($amounts, 'is_numeric'));
 }
 
 /** Sépare les équipements demandés : ceux que des annonces renseignent, et ceux qu'aucune ne mentionne. */
@@ -289,13 +305,13 @@ function chat_resolve_turn(array $context, array $classification): array
 }
 
 /** Point unique d'écriture du profil depuis le chat, après résolution de la destination. */
-function chat_commit_turn(string $userId, array $turn, string $reply, string $questionField): array
+function chat_commit_turn(string $userId, array $turn, string $reply, string $questionField, array $budgetToConfirm = []): array
 {
     $context = $turn['context'];
     $context['forceNextProfileEdit'] = false;
     $context['lastQuestion'] = $questionField === 'none' ? null : [
         'text' => mb_substr($reply, 0, 2000), 'target' => $context['mode'], 'field' => $questionField,
-    ];
+    ] + ($budgetToConfirm ? ['montantsProposes' => $budgetToConfirm] : []);
     $pdo = db();
     $pdo->beginTransaction();
     try {

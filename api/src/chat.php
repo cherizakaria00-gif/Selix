@@ -336,6 +336,7 @@ function handle_chat(array $user): array
         (string) ($classification['budgetUnite'] ?? 'dirhams'),
         $classification['criteria']['transaction']
             ?? (($classification['category'] ?? '') === 'GENERAL_SEARCH' ? null : ($conversationContext['temporaryCriteria']['transaction'] ?? null)),
+        chat_accepted_budgets($conversationContext),
     );
     $budgetChanged = $budget['criteria'] !== $classification['criteria'] && !$budget['confirm'];
     $classification['criteria'] = $budget['criteria'];
@@ -459,7 +460,7 @@ function handle_chat(array $user): array
     $questionField = (string) ($data['questionField'] ?? 'none');
     if ($questionField === 'none' && preg_match('/[?؟]/u', $reply)) $questionField = 'other';
     if ($budget['confirm']) $questionField = 'budget';
-    $committed = chat_commit_turn((string) $user['id'], $turn, $reply, $questionField);
+    $committed = chat_commit_turn((string) $user['id'], $turn, $reply, $questionField, $budget['confirm']);
     $out = [
         'reply' => $reply,
         'propertyIds' => array_slice($ids, 0, 3),
