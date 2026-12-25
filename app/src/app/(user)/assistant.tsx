@@ -129,7 +129,7 @@ export default function Assistant() {
   const [supportLoaded, setSupportLoaded] = useState(false);
   const list = useRef<FlatList<ChatMessage>>(null);
   const refreshProfileRef = useRef(refreshProfile);
-  refreshProfileRef.current = refreshProfile;
+  useEffect(() => { refreshProfileRef.current = refreshProfile; }, [refreshProfile]);
   const hadOpenSupport = useRef(false);
   const followingLatest = useRef(true);
   const scrollGestureActive = useRef(false);

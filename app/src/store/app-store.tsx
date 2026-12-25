@@ -9,10 +9,10 @@ import {
   emptyProfile,
   emptyConversationContext,
   learnFromSwipe,
+  matchingDeck,
   matchingProfile,
   normalizeProfile,
   parseNeeds,
-  rankProperties,
   scoreProperty,
   type AssistantOutput,
   type Scored,
@@ -54,7 +54,7 @@ type AppState = {
 
   likedIds: Set<string>;
   dislikedIds: Set<string>;
-  /** Biens pas encore swipés, triés par compatibilité. */
+  /** Biens pas encore swipés qui respectent budget et type ; à défaut, alternatives signalées. */
   deck: Scored[];
   score: (p: Property) => Scored;
 
@@ -220,9 +220,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const matchProfile = useMemo(() => matchingProfile(profile, conversationContext), [profile, conversationContext]);
   const deck = useMemo(() => {
     const swiped = new Set(mySwipes.map((s) => s.propertyId));
-    return rankProperties(matchProfile, properties, { exclude: swiped, position }).filter(
-      (s) => s.property.status === 'disponible',
-    );
+    return matchingDeck(matchProfile, properties, { exclude: swiped, position });
   }, [matchProfile, properties, mySwipes, position]);
 
   /** Biens surveillés pour les alertes de proximité : aimés ou très compatibles. */

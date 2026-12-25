@@ -64,6 +64,8 @@ function TopCard({
   const ty = useSharedValue(0);
   const threshold = width * 0.28;
   const id = item.property.id;
+  const alternative = item.alternative ?? [];
+  const reasons = item.reasons.slice(0, 3 - alternative.length);
 
   function commit(action: SwipeAction) {
     if (Platform.OS !== 'web') {
@@ -129,9 +131,15 @@ function TopCard({
       <Animated.View style={[StyleSheet.absoluteFill, cardStyle]}>
         <PropertyHero property={item.property} score={item.score} />
 
-        {item.reasons.length > 0 && (
+        {reasons.length + alternative.length > 0 && (
           <View style={styles.reasons} pointerEvents="none">
-            {item.reasons.map((r) => (
+            {alternative.map((gap) => (
+              <View key={gap} style={styles.reason}>
+                <Ionicons name="swap-horizontal" size={11} color={Colors.star} />
+                <Text style={styles.reasonText}>Alternative · {gap}</Text>
+              </View>
+            ))}
+            {reasons.map((r) => (
               <View key={r} style={styles.reason}>
                 <Ionicons name="checkmark" size={11} color={Colors.like} />
                 <Text style={styles.reasonText}>{r}</Text>

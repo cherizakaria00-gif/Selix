@@ -14,8 +14,26 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Core\Exceptions\APIException;
+use Anthropic\Core\Exceptions\InternalServerException;
+use Anthropic\Core\Exceptions\RateLimitException;
 
 const CHAT_MODEL = 'claude-opus-5-5';
+
+/**
+ * Appel à Claude. SELIX_CHAT_FAST=1 : même modèle, réponses générées plus vite, au tarif « fast » (plus cher).
+ * Si la capacité rapide est épuisée, la requête repart aussitôt à la vitesse normale.
+ */
+function chat_ask(Client $client, array $params): object
+{
+    if (getenv('SELIX_CHAT_FAST') === '1') {
+        try {
+            return $client->beta->messages->create(...$params, speed: 'fast', requestOptions: ['maxRetries' => 0]);
+        } catch (RateLimitException | InternalServerException $e) {
+            error_log('Selix chat, vitesse rapide indisponible : ' . $e::class);
+        }
+    }
+    return $client->beta->messages->create(...$params);
+}
 
 const CHAT_SYSTEM = <<<'TXT'
 Tu es l'assistant de Selix, agence immobilière au Maroc (location et achat : appartements, villas, studios, riads, bureaux, terrains).
@@ -42,9 +60,21 @@ Règles :
 - Le profil n'est modifié que lorsque <contexte> indique queryMode="profile_edit" et allowProfileUpdate=true. En mode "chat", réponds normalement sans modifier le profil enregistré. Une réponse telle que « achat » à ta question sur les villas affine les villas temporaires, même si un ancien échange portait sur le profil. Ne demande pas de confirmer la destination des critères.
 - questionField décrit la seule précision demandée à la fin de reply : transaction, cities, districts, types, budget, bedroomsMin, mustHave ou other. Utilise none si tu ne poses aucune question. Le serveur rattache cette question au mode courant pour interpréter la prochaine réponse.
 - needsClarification est true uniquement lorsque le texte issu d'un audio est incompréhensible ou trop incertain pour comprendre la demande et que tu demandes de le répéter ou le clarifier. Une simple demande de ville, budget ou précision habituelle n'est pas une transcription incompréhensible.
+- Si <contexte> contient budgetAConfirmer, le montant annoncé est ambigu et n'est PAS appliqué. Ne présente aucun bien et ne parle pas des disponibilités : demande seulement au client de confirmer le montant, en citant en dirhams chaque lecture de budgetAConfirmer (deux lectures : « 200 000 DH ou 20 000 000 DH ? » ; une seule : « 900 000 DH, c'est bien ça ? »), avec questionField=budget.
+- Si budgetInterprete est présent, rappelle ce montant en dirhams dans ta réponse pour que le client puisse le corriger.
+- equipementsNonRenseignes : aucune annonce ne mentionne ces équipements, la recherche les ignore donc. Dis-le brièvement ; n'affirme jamais qu'un bien les possède ou ne les possède pas, et propose qu'un conseiller vérifie.
+- autresVilles liste les seules villes où des biens répondent aux mêmes critères hors lieu. Ne propose et ne cite que ces villes ; si la liste est vide, dis qu'il n'y en a pas non plus dans les autres villes et propose d'assouplir un autre critère que le budget. Si criteresActifs.cities est vide, la recherche couvre déjà toutes les villes : ne demande pas au client d'en choisir une.
 - Si les candidats ne correspondent pas, dis-le clairement et demande quel critère l'utilisateur souhaite préciser.
 - Pour une visite, un appel ou une négociation, explique qu'un conseiller Selix le recontacte, ou qu'il peut demander une visite depuis la fiche du bien.
 TXT;
+
+/** Volumes de tokens d'un appel : montre si le cache des consignes est bien relu. */
+function chat_log_usage(string $step, object $res): void
+{
+    $usage = $res->usage;
+    error_log(sprintf('[Selix chat usage] %s entree=%d cache_lu=%d cache_ecrit=%d sortie=%d', $step, $usage->inputTokens,
+        $usage->cacheReadInputTokens ?? 0, $usage->cacheCreationInputTokens ?? 0, $usage->outputTokens));
+}
 
 /** Distance à vol d'oiseau entre deux positions GPS, en kilomètres. */
 function chat_distance_km(float $lat1, float $lon1, float $lat2, float $lon2): float
@@ -205,9 +235,12 @@ function chat_classify_turn(Client $client, string $message, array $history, arr
         'properties' => [
             'category' => ['type' => 'string', 'enum' => ['GENERAL_SEARCH', 'PROFILE_UPDATE', 'CONTINUATION']],
             'explicitProfileUpdate' => ['type' => 'boolean'],
+            'budgetUnite' => ['type' => 'string', 'enum' => ['aucun', 'dirhams', 'centimes', 'rials', 'non_precisee']],
+            // Rempli avant criteria : sans cette liste, le modèle saute des champs facultatifs (ville, budget...).
+            'champs' => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => array_keys(chat_criteria_schema()['properties'])]],
             'criteria' => chat_criteria_schema(),
         ],
-        'required' => ['category', 'explicitProfileUpdate', 'criteria'],
+        'required' => ['category', 'explicitProfileUpdate', 'budgetUnite', 'champs', 'criteria'],
         'additionalProperties' => false,
     ];
     $instructions = <<<'TXT'
@@ -220,26 +253,33 @@ PROFILE_UPDATE : modification de préférences durables, lorsque le client est d
 CONTINUATION : réponse à lastQuestion, précision/correction de la recherche active, demande sur un bien proposé ou conversation générale. La destination reste celle de lastQuestion.target, sinon du mode actif. « Achat » après une question achat/location concernant les villas est CONTINUATION, criteria.transaction=achat, explicitProfileUpdate=false. « Rabat », « avec piscine », « 6 millions » après une question correspondante suivent la même règle. Une phrase courte n'exige pas de confirmation.
 En mode=profile_edit, les changements de critères complètent le profil, MAIS une nouvelle exploration explicite ouvre GENERAL_SEARCH. Si forceNextProfileEdit=true, le prochain message appartient au profil, même s'il nomme un nouveau type.
 En cas d'ambiguïté entre profil durable et recherche temporaire, choisis CONTINUATION si une exploration est active, sinon GENERAL_SEARCH. Ne demande aucune confirmation de destination.
-criteria ne contient QUE les champs explicitement exprimés, corrigés ou supprimés par le message actuel. N'y recopie jamais tous les critères de l'historique ni du profil. Les réponses elliptiques utilisent le champ de lastQuestion.field. Les valeurs de temporaryCriteria déjà acquises sont fusionnées par le serveur. Ne déduis jamais achat/location d'un montant. « 6 millions de dirhams »=6000000 MAD ; si l'unité dirhams/centimes est ambiguë, n'invente pas la conversion.
-Valeurs canoniques : transaction=achat|location ; types=appartement|villa|studio|riad|bureau|terrain ; villes/quartiers avec l'orthographe du catalogue (Casablanca, Marrakech, Rabat, Maârif...). mustHave utilise piscine, jardin, parking, meublé, vue mer, terrasse, ascenseur, sécurité, climatisation, balcon. Supprimer un filtre numérique/transaction = null ; supprimer une liste = []. Les champs non mentionnés sont ABSENTS, pas vides ni null. Une négation doit être comprise, pas inversée : « pas besoin de piscine » retire cette exigence, « pas de piscine » n'impose pas piscine. nearMe est seulement true/false si demandé ou annulé explicitement.
+criteria ne contient QUE les champs explicitement exprimés, corrigés ou supprimés par le message actuel. N'y recopie jamais tous les critères de l'historique ni du profil. Les réponses elliptiques utilisent le champ de lastQuestion.field. Les valeurs de temporaryCriteria déjà acquises sont fusionnées par le serveur. Ne déduis jamais achat/location d'un montant.
+Montants : recopie dans budgetMin/budgetMax le nombre EXACTEMENT tel que prononcé, sans jamais le convertir (« 90 مليون »=90000000, « مليون ونص »=1500000, « 6 آلاف »=6000), et indique son unité dans budgetUnite : dirhams si درهم/DH/dirhams/MAD est dit, centimes si سنتيم/centimes est dit, rials si ريال est dit, sinon non_precisee ; aucun si le message ne contient pas de budget. Le serveur convertit. Si lastQuestion demandait de confirmer un montant en dirhams et que le client accepte ou choisit (« oui », « إيه », « إيه 90 مليون », « الأول »), mets le montant en dirhams proposé dans lastQuestion (budgetMax, et budgetMin si une fourchette était proposée) avec budgetUnite=dirhams. « Peu importe le budget » / « ماشي مشكل » = budgetMax null, budgetMin null.
+Lieu : quand le client accepte de chercher ailleurs sans nommer de ville (« oui », « واخا قلب ليا » en réponse à une proposition d'autre ville), dit que la ville lui est égale ou te laisse la choisir (« شوف المدينة اللي بغيتي », « n'importe où »), mets cities et districts dans champs avec [] : la recherche s'ouvre à toutes les villes.
+Valeurs canoniques : transaction=achat|location ; types=appartement|villa|studio|riad|bureau|terrain ; villes/quartiers avec l'orthographe du catalogue (Casablanca, Marrakech, Rabat, Maârif...). mustHave utilise piscine, jardin, parking, meublé, vue mer, terrasse, ascenseur, sécurité, climatisation, balcon. Supprimer un filtre numérique/transaction = null ; supprimer une liste = []. Remplis d'abord champs avec le nom de CHAQUE critère exprimé, corrigé ou supprimé par le message (lieu, type, budget, chambres, équipements...), puis donne la valeur de chacun d'eux dans criteria. Un critère non mentionné n'est PAS dans champs ; mets alors null, [] ou false dans criteria, le serveur l'ignore. Une négation doit être comprise, pas inversée : « pas besoin de piscine » retire cette exigence, « pas de piscine » n'impose pas piscine. nearMe est seulement true/false si demandé ou annulé explicitement.
 Darija : بيت/بيوت compte des chambres (« جوج بيوت » = bedroomsMin 2, « تلاتة د البيوت » = 3) ; بارطما/شقة = appartement ; نكري/كراء/فالشهر = location ; نشري/شرا = achat. Un budget annoncé sans autre précision (« الميزانية ديالي 6 آلاف درهم », « mon budget est 6000 ») est un maximum : budgetMax, jamais budgetMin.
 Dans le catalogue, Bouskoura est une ville : classe-la dans cities, pas dans districts. Ville Verte est un quartier de Bouskoura.
 explicitProfileUpdate est true uniquement si le dernier message demande explicitement une modification durable ; le mode profil seul ne le rend pas true. Pour les salutations et les questions sans critère, criteria={}.
 mustHave ajoute les équipements exprimés aux exigences actives ; [] efface toutes ces exigences. Pour retirer seulement un équipement, utilise removeMustHave : « pas besoin de piscine » donne removeMustHave=["piscine"], sans supprimer les autres équipements.
 TXT;
-    $res = $client->beta->messages->create(
-        model: CHAT_MODEL,
-        maxTokens: 1200,
-        system: $instructions,
-        messages: $messages,
-        outputConfig: ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => $schema]],
-        fallbacks: 'default',
-        betas: ['server-side-fallback-2026-07-01'],
-    );
+    $res = chat_ask($client, [
+        'model' => CHAT_MODEL,
+        'maxTokens' => 1200,
+        'system' => [['type' => 'text', 'text' => $instructions, 'cacheControl' => ['type' => 'ephemeral']]],
+        'messages' => $messages,
+        'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => $schema]],
+        'fallbacks' => 'default',
+        'betas' => ['server-side-fallback-2026-07-01'],
+    ]);
+    chat_log_usage('classification', $res);
     foreach ($res->content as $block) {
         if ($block->type === 'text') {
             $data = json_decode($block->text, true);
-            if (is_array($data)) return $data;
+            if (is_array($data)) {
+                // Seuls les critères annoncés dans champs comptent ; les autres sont du remplissage.
+                $data['criteria'] = array_intersect_key((array) ($data['criteria'] ?? []), array_flip((array) ($data['champs'] ?? [])));
+                return $data;
+            }
             break;
         }
     }
@@ -291,6 +331,14 @@ function handle_chat(array $user): array
     }
     $classifiedAt = microtime(true);
     $classification['criteria'] = chat_canonical_locations(chat_normalize_criteria($classification['criteria'] ?? []));
+    $budget = chat_resolve_budget(
+        $classification['criteria'],
+        (string) ($classification['budgetUnite'] ?? 'dirhams'),
+        $classification['criteria']['transaction']
+            ?? (($classification['category'] ?? '') === 'GENERAL_SEARCH' ? null : ($conversationContext['temporaryCriteria']['transaction'] ?? null)),
+    );
+    $budgetChanged = $budget['criteria'] !== $classification['criteria'] && !$budget['confirm'];
+    $classification['criteria'] = $budget['criteria'];
     $turn = chat_resolve_turn($conversationContext, $classification);
     $conversationContext = $turn['context'];
     $typeExploration = $conversationContext['mode'] === 'general_search';
@@ -309,8 +357,19 @@ function handle_chat(array $user): array
             . (json_encode(array_intersect_key($queryProfile, array_flip($locationFields)), JSON_UNESCAPED_UNICODE) ?: '{}'));
     }
     $position = is_array($in['position'] ?? null) ? $in['position'] : null;
-    if ($typeExploration) {
+    $unknownFeatures = [];
+    $otherCities = null;
+    if ($budget['confirm']) {
+        $candidates = []; // Aucun bien tant que le montant n'est pas confirmé.
+    } elseif ($typeExploration) {
+        $features = chat_split_features($queryProfile['mustHave'] ?? []);
+        $unknownFeatures = $features['unknown'];
+        if (isset($queryProfile['mustHave'])) $queryProfile['mustHave'] = $features['known'];
         $candidates = chat_candidates_for_search($user, $queryProfile, $position, !empty($queryProfile['nearMe']));
+        if (!$candidates && (!empty($queryProfile['cities']) || !empty($queryProfile['districts']))) {
+            $elsewhere = chat_candidates_for_search($user, array_diff_key($queryProfile, ['cities' => 1, 'districts' => 1]), $position, false);
+            $otherCities = array_count_values(array_column($elsewhere, 'city'));
+        }
     } else {
         $candidates = array_slice(chat_candidates_for_search($user, [], $position, false, $queryProfile), 0, 15);
     }
@@ -353,25 +412,31 @@ function handle_chat(array $user): array
         'queryMode' => $effectiveMode,
         'nombreCandidats' => count($candidates),
         'inputMode' => ($in['inputMode'] ?? '') === 'audio' ? 'audio' : 'text',
-    ], JSON_UNESCAPED_UNICODE);
+    ] + array_filter([
+        'budgetAConfirmer' => $budget['confirm'] ?: null,
+        'budgetInterprete' => $budgetChanged ? array_intersect_key($budget['criteria'], ['budgetMin' => 1, 'budgetMax' => 1]) : null,
+        'equipementsNonRenseignes' => $unknownFeatures ?: null,
+        'autresVilles' => $otherCities === null ? null : (object) $otherCities,
+    ], static fn($value): bool => $value !== null), JSON_UNESCAPED_UNICODE);
     $messages[] = ['role' => 'user', 'content' => "<contexte>\n$context\n</contexte>\n\n$message"];
 
     try {
-        $res = $client->beta->messages->create(
-            model: CHAT_MODEL,
-            maxTokens: 4000,
-            system: [['type' => 'text', 'text' => CHAT_SYSTEM, 'cacheControl' => ['type' => 'ephemeral']]],
-            messages: $messages,
-            outputConfig: ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => chat_schema()]],
+        $res = chat_ask($client, [
+            'model' => CHAT_MODEL,
+            'maxTokens' => 4000,
+            'system' => [['type' => 'text', 'text' => CHAT_SYSTEM, 'cacheControl' => ['type' => 'ephemeral']]],
+            'messages' => $messages,
+            'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => chat_schema()]],
             // Si les garde-fous du modèle déclinent, l'API relance la même requête sur un modèle de repli.
-            fallbacks: 'default',
-            betas: ['server-side-fallback-2026-07-01'],
-        );
+            'fallbacks' => 'default',
+            'betas' => ['server-side-fallback-2026-07-01'],
+        ]);
     } catch (APIException $e) {
         error_log('Selix chat: ' . $e->getMessage());
         throw new HttpError(502, 'Assistant IA indisponible.');
     }
 
+    chat_log_usage('reponse', $res);
     // Durées seules : ni message ni profil.
     error_log(sprintf('[Selix chat timing] classification=%.2fs recherche=%.2fs reponse=%.2fs',
         $classifiedAt - $startedAt, $replyStartedAt - $classifiedAt, microtime(true) - $replyStartedAt));
@@ -393,6 +458,7 @@ function handle_chat(array $user): array
     $reply = $data['reply'];
     $questionField = (string) ($data['questionField'] ?? 'none');
     if ($questionField === 'none' && preg_match('/[?؟]/u', $reply)) $questionField = 'other';
+    if ($budget['confirm']) $questionField = 'budget';
     $committed = chat_commit_turn((string) $user['id'], $turn, $reply, $questionField);
     $out = [
         'reply' => $reply,

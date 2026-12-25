@@ -112,7 +112,14 @@ export function learnFromSwipe(profile: Profile, property: Property, action: Swi
 // Scoring
 // ---------------------------------------------------------------------------
 
-export type Scored = { property: Property; score: number; reasons: string[]; distance?: number };
+export type Scored = {
+  property: Property;
+  score: number;
+  reasons: string[];
+  distance?: number;
+  /** Matching : écarts avec le budget, le type ou la ville demandés. Absent si le bien les respecte tous. */
+  alternative?: string[];
+};
 
 export function scoreProperty(profile: Profile, p: Property, position?: Coords | null): Scored {
   let s = 50;
@@ -209,6 +216,49 @@ export function rankProperties(
     .filter((p) => !opts.exclude?.has(p.id))
     .map((p) => scoreProperty(profile, p, opts.position))
     .sort((a, b) => b.score - a.score);
+}
+
+/** Dépassement de budget maximal toléré pour une alternative (30 %). */
+const ALTERNATIVE_MAX_OVERRUN = 0.3;
+
+/** Écarts d'un bien avec les critères stricts du client : budget et type de bien. */
+function strictGaps(profile: Profile, p: Property): string[] {
+  const gaps: string[] = [];
+  if (profile.budgetMax && p.price > profile.budgetMax) {
+    gaps.push(`au-dessus du budget (+${Math.ceil((p.price / profile.budgetMax - 1) * 100)} %)`);
+  }
+  if (profile.budgetMin && p.price < profile.budgetMin) gaps.push('sous le budget minimum');
+  if (profile.types.length && !profile.types.includes(p.type)) gaps.push(`autre type : ${p.type}`);
+  return gaps;
+}
+
+/** Autre ville que celle demandée : signalé sur la carte, mais pas éliminatoire. */
+function cityGap(profile: Profile, p: Property): string[] {
+  const same = profile.cities.some((c) => c.toLowerCase() === p.city.toLowerCase());
+  return profile.cities.length && !same ? [`autre ville : ${p.city}`] : [];
+}
+
+const withGaps = (s: Scored, gaps: string[]): Scored => (gaps.length ? { ...s, alternative: gaps } : s);
+
+/**
+ * Biens du Matching. Budget, type de bien et location/achat sont éliminatoires ; le reste (lieu, chambres,
+ * équipements, préférences apprises) sert au classement. Si aucun bien ne convient, propose les plus proches,
+ * chacun portant ses écarts dans « alternative ».
+ */
+export function matchingDeck(
+  profile: Profile,
+  properties: Property[],
+  opts: { exclude?: Set<string>; position?: Coords | null } = {},
+): Scored[] {
+  const ranked = rankProperties(profile, properties, opts).filter(
+    ({ property }) =>
+      property.status === 'disponible' && (!profile.transaction || property.transaction === profile.transaction),
+  );
+  const exact = ranked.filter(({ property }) => !strictGaps(profile, property).length);
+  if (exact.length) return exact.map((s) => withGaps(s, cityGap(profile, s.property)));
+  return ranked
+    .filter(({ property }) => !profile.budgetMax || property.price <= profile.budgetMax * (1 + ALTERNATIVE_MAX_OVERRUN))
+    .map((s) => withGaps(s, [...strictGaps(profile, s.property), ...cityGap(profile, s.property)]));
 }
 
 /** Seuil à partir duquel un bien est considéré comme « fait pour vous ». */

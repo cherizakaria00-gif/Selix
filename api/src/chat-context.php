@@ -23,6 +23,8 @@ function chat_criteria_schema(): array
             'bedroomsMin' => ['anyOf' => [['type' => 'integer'], ['type' => 'null']]],
             'nearMe' => ['type' => 'boolean'],
         ],
+        // Obligatoires : un champ facultatif est parfois oublié par le modèle.
+        'required' => ['transaction', 'cities', 'districts', 'mustHave', 'removeMustHave', 'types', 'budgetMin', 'budgetMax', 'bedroomsMin', 'nearMe'],
         'additionalProperties' => false,
     ];
 }
@@ -93,6 +95,58 @@ function chat_canonical_locations(array $criteria): array
     return $criteria;
 }
 
+/** Prix réalistes en dirhams : un montant annoncé en dehors de ces bornes est probablement dans une autre unité. */
+const CHAT_PRICE_RANGES = ['achat' => [100_000, 30_000_000], 'location' => [500, 60_000]];
+
+function chat_price_is_plausible(float $amount, ?string $transaction): bool
+{
+    foreach ($transaction ? [$transaction] : array_keys(CHAT_PRICE_RANGES) as $kind) {
+        [$min, $max] = CHAT_PRICE_RANGES[$kind];
+        if ($amount >= $min && $amount <= $max) return true;
+    }
+    return false;
+}
+
+/**
+ * Convertit en dirhams un budget donné tel que prononcé. Au Maroc, « 90 millions » sans unité désigne
+ * le plus souvent des centimes (900 000 DH) et le rial vaut 5 centimes de dirham.
+ * L'unité n'est jamais supposée : un montant en millions sans unité, ou irréaliste, n'est pas appliqué
+ * et « confirm » liste ses lectures réalistes en dirhams, à faire confirmer au client.
+ */
+function chat_resolve_budget(array $criteria, string $unit, ?string $transaction): array
+{
+    $spoken = array_filter(array_intersect_key($criteria, ['budgetMin' => 1, 'budgetMax' => 1]), static fn($v): bool => $v !== null && $v > 0);
+    if (!$spoken) return ['criteria' => $criteria, 'confirm' => []];
+    $inDirhams = static fn(int $divisor): array => array_map(static fn($v): float => (float) $v / $divisor, $spoken);
+    if ($unit === 'non_precisee') {
+        $main = (float) max($spoken);
+        $divisors = $main >= 1_000_000 ? [100, 1] : [1];
+        $plausible = array_values(array_filter($divisors, static fn(int $d): bool => chat_price_is_plausible($main / $d, $transaction)));
+        if ($main >= 1_000_000 || !$plausible) {
+            unset($criteria['budgetMin'], $criteria['budgetMax']);
+            return ['criteria' => $criteria, 'confirm' => array_map($inDirhams, $plausible ?: $divisors)];
+        }
+    }
+    $divisor = ['centimes' => 100, 'rials' => 20][$unit] ?? 1;
+    return ['criteria' => array_replace($criteria, $inDirhams($divisor)), 'confirm' => []];
+}
+
+/** Sépare les équipements demandés : ceux que des annonces renseignent, et ceux qu'aucune ne mentionne. */
+function chat_split_features(array $wanted): array
+{
+    $known = [];
+    foreach ($wanted ? q('SELECT data FROM selix_properties')->fetchAll(PDO::FETCH_COLUMN) : [] as $json) {
+        foreach (json_decode((string) $json, true)['features'] ?? [] as $feature) $known[chat_location_key((string) $feature)] = $feature;
+    }
+    $split = ['known' => [], 'unknown' => []];
+    foreach ($wanted as $feature) {
+        $key = chat_location_key($feature);
+        if (isset($known[$key])) $split['known'][] = $known[$key];
+        else $split['unknown'][] = $feature;
+    }
+    return $split;
+}
+
 /** Fusionne uniquement les champs exprimés ; aucune préférence enregistrée n'est ajoutée à une exploration. */
 function chat_merge_criteria(array $base, array $patch): array
 {
@@ -132,6 +186,8 @@ function chat_merge_temporary_criteria(array $base, array $patch): array
         sort($values);
         return $values;
     };
+    // « N'importe quelle ville » efface aussi le quartier.
+    if (($patch['cities'] ?? null) === [] && empty($patch['districts'])) $patch['districts'] = [];
     $locationChanged = false;
     foreach (['cities', 'districts'] as $field) {
         if (!empty($patch[$field]) && $normalize($patch[$field]) !== $normalize($base[$field] ?? [])) {
