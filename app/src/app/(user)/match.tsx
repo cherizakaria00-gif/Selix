@@ -11,10 +11,10 @@ import { useApp } from '@/store/app-store';
 import type { SwipeAction } from '@/types';
 
 export default function Match() {
-  const { deck, swipe, resetSwipes, profile } = useApp();
+  const { deck, swipe, resetSwipes, matchProfile } = useApp();
   const [forced, setForced] = useState<SwipeAction | null>(null);
   const [toast, setToast] = useState('');
-  const criteria = describeProfile(profile);
+  const criteria = describeProfile(matchProfile);
 
   useEffect(() => {
     if (!toast) return;

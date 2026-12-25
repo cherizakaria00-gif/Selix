@@ -4,6 +4,7 @@ RewriteEngine On
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteRule ^(src|vendor|data)(/|$) - [F,L]
 RewriteRule ^(config|config\.example|config\.env)\.php$ - [F,L]
+RewriteRule ^(selix\.env.*|\.env.*)$ - [F,L]
 RewriteRule ^(composer\.(json|lock)|README\.md|Dockerfile|\.gitignore|\.dockerignore)$ - [F,L]
 # Aucun script ne s'exécute parmi les photos, même si uploads/ est un volume monté.
 RewriteRule ^uploads/.*\.(php\d?|phtml|phar|pl|py|cgi|sh)$ - [F,L]

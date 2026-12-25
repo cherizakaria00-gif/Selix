@@ -302,15 +302,7 @@ function route(string $method, string $path): mixed
             if (!isset($mimeTypes[$extension])) throw new HttpError(415, 'Format audio non pris en charge.');
             $bytes = file_get_contents($path);
             if ($bytes === false || strlen($bytes) !== $size) throw new HttpError(400, 'Lecture audio impossible.');
-            $audioId = new_id('audio');
-            $stmt = db()->prepare('INSERT INTO selix_audio (id, user_id, mime, content, created_at) VALUES (?, ?, ?, ?, ?)');
-            $stmt->bindValue(1, $audioId);
-            $stmt->bindValue(2, $u['id']);
-            $stmt->bindValue(3, $mimeTypes[$extension]);
-            $stmt->bindValue(4, $bytes, PDO::PARAM_LOB);
-            $stmt->bindValue(5, now_ms());
-            $stmt->execute();
-            return ['id' => $audioId];
+            return ['id' => save_conversation_audio($u['id'], $mimeTypes[$extension], $bytes)];
 
         case ['GET', 'audio', 2]:
             $u = require_user();

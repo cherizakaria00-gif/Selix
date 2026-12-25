@@ -400,8 +400,12 @@ export async function loadConversationAudio(id: string): Promise<string> {
   return file.uri;
 }
 
-// Envoie l'audio au serveur authentifié pour transcription avant l'appel au chat.
-export async function transcribeAudio(uri: string): Promise<string> {
-  const result = await request<{ text: string }>('POST', '/transcribe', await audioForm(uri));
-  return result.text;
+/**
+ * Transcrit l'audio et le conserve en un seul envoi (store=1).
+ * audioId est absent si le serveur ne connaît pas encore store : l'appelant utilise alors uploadConversationAudio().
+ */
+export async function transcribeAudio(uri: string): Promise<{ text: string; audioId?: string }> {
+  const form = await audioForm(uri);
+  form.append('store', '1');
+  return request<{ text: string; audioId?: string }>('POST', '/transcribe', form);
 }

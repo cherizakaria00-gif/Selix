@@ -11,7 +11,9 @@ return [
     'public_url' => 'https://votre-domaine.ma/api',
     // Clé API Claude (console.anthropic.com). Reste sur le serveur, jamais dans l'app.
     'anthropic_api_key' => '',
-    // Clé Gemini pour la transcription audio (ou variable serveur GEMINI_API_KEY).
+    // Clé ElevenLabs (Scribe v3) pour la transcription audio, ou variable serveur ELEVENLABS_API_KEY.
+    'elevenlabs_api_key' => '',
+    // Ancienne clé Gemini pour la transcription audio (ou variable serveur GEMINI_API_KEY).
     'gemini_api_key' => '',
     // Comptes créés au premier lancement (mots de passe hachés en base, puis inutiles ici).
     'seed_users' => [

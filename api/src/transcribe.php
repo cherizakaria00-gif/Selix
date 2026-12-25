@@ -1,5 +1,5 @@
 <?php
-/** Transcription locale Whisper Darija via le service Python FastAPI ; route PHP authentifiée POST /transcribe. */
+/** Transcription vocale via ElevenLabs Scribe v3 (darija, français, arabe) ; route PHP authentifiée POST /transcribe. */
 
 declare(strict_types=1);
 
@@ -23,8 +23,6 @@ const TRANSCRIPTION_VOCAB_TERMS = 'دار شقة فيلا ستوديو رياض 
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Exception\RequestException;
 
 // Helper Gemini uniquement, conservé car il est utilisé par l'ancienne intégration commentée plus bas.
 
@@ -43,7 +41,7 @@ function transcription_custom_vocabulary(): array
 
 
 
-// Ancienne intégration Gemini, conservée en commentaire pendant le test du modèle Whisper local.
+// Ancienne intégration Gemini, conservée en commentaire (remplacée par ElevenLabs Scribe v3).
 
 // function handle_transcription(array $user): array
 // {
@@ -191,9 +189,106 @@ function transcription_custom_vocabulary(): array
 //     }
 // }
 
+const SCRIBE_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
+
+/**
+ * Noms propres et termes que Scribe déforme sans aide (« Maarif » → « Marif »). Ne pas y mettre de mots
+ * courants (شقة, chambre…) : ils sont déjà reconnus et poussent le modèle à inventer une recherche
+ * immobilière sur un audio peu clair. Limites de l'API : 50 caractères et 5 mots par terme.
+ */
+const SCRIBE_KEYTERMS = [
+    'Selix', 'Maarif', 'Gauthier', 'Bourgogne', 'Racine', 'Anfa', 'CIL', 'Ain Diab', 'Ain Sebaa', 'Sidi Maarouf',
+    'Californie', 'Oasis', 'Habous', 'Bouskoura', 'Dar Bouazza', 'Mohammedia', 'Témara', 'Guéliz', 'Agdal', 'Hay Riad',
+    'المعاريف', 'غوتيه', 'بوركون', 'راسين', 'أنفا', 'عين الدياب', 'عين السبع', 'سيدي معروف',
+    'كاليفورنيا', 'الوازيس', 'الحبوس', 'بوسكورة', 'دار بوعزة', 'المحمدية', 'تمارة', 'كليز', 'أكدال', 'حي الرياض',
+    'ستوديو', 'نكري', 'جوج بيوت',
+];
+
+/** Clé lue uniquement côté serveur : environnement, puis config, puis selix.env (lancement local sans Docker). */
+function elevenlabs_api_key(): string
+{
+    $key = trim((string) (getenv('ELEVENLABS_API_KEY') ?: config('elevenlabs_api_key')));
+    $file = dirname(__DIR__) . '/selix.env';
+    if ($key === '' && is_file($file)
+        && preg_match('/^\s*ELEVENLABS_API_KEY\s*=[ \t]*(.*)$/m', (string) file_get_contents($file), $m)) {
+        $key = trim($m[1], " \t\r\"'");
+    }
+    return $key;
+}
+
+/** Envoie l'audio à Scribe v3 et renvoie le texte ('' si aucune parole). Les erreurs ne révèlent ni la clé ni la réponse amont. */
+function scribe_transcribe(#[\SensitiveParameter] string $key, string $audio, string $filename, string $mime): string
+{
+    // Arabe (dont darija) en langue principale, français en secondaire : les deux sont transcrits sans traduction.
+    // Horodatage, locuteurs et bruits ne servent pas à l'app.
+    $fields = [
+        ['model_id', 'scribe_v3'], ['language_code', 'ara'], ['secondary_language_codes', 'fra'],
+        ['timestamps_granularity', 'none'], ['tag_audio_events', 'false'], ['diarize', 'false'],
+    ];
+    foreach (SCRIBE_KEYTERMS as $term) $fields[] = ['keyterms', $term];
+    $multipart = array_map(static fn(array $f): array => ['name' => $f[0], 'contents' => $f[1]], $fields);
+    $multipart[] = ['name' => 'file', 'contents' => $audio, 'filename' => $filename, 'headers' => ['Content-Type' => $mime]];
+
+    @set_time_limit(150);
+    $client = new Client(['connect_timeout' => 5, 'timeout' => 60, 'http_errors' => false]);
+    $url = config('elevenlabs_stt_url') ?: SCRIBE_URL; // Remplaçable pour les tests.
+    $startedAt = microtime(true);
+    try {
+        $request = static fn() => $client->post($url, ['headers' => ['xi-api-key' => $key], 'multipart' => $multipart]);
+        $response = $request();
+        // Limite de débit ou service saturé : une seule nouvelle tentative.
+        if (in_array($response->getStatusCode(), [429, 503], true)) {
+            usleep(700_000);
+            $response = $request();
+        }
+        $status = $response->getStatusCode();
+        $data = json_decode((string) $response->getBody(), true);
+    } catch (GuzzleException $error) {
+        $elapsed = round(microtime(true) - $startedAt, 1);
+        error_log('Selix Scribe transport (' . $elapsed . 's): ' . $error->getMessage());
+        if (preg_match('/timed?\s*out|timeout/i', $error->getMessage())) {
+            throw new HttpError(504, 'Transcription timed out. Please try again.');
+        }
+        throw new HttpError(502, 'Transcription service is unreachable. Please try again.');
+    }
+
+    if ($status !== 200) {
+        $code = is_string($data['detail']['code'] ?? null) ? $data['detail']['code'] : 'unknown';
+        // Enregistrement trop court pour contenir de la parole : même résultat qu'un silence.
+        if ($status === 400 && $code === 'audio_too_short') return '';
+        error_log("Selix Scribe error: HTTP $status, code $code");
+        if ($status === 400 && in_array($code, ['invalid_audio', 'invalid_audio_format', 'invalid_file_type'], true)) {
+            throw new HttpError(415, 'The audio recording could not be read.');
+        }
+        if ($status === 429) throw new HttpError(503, 'Transcription service is busy. Please try again.');
+        throw new HttpError(502, 'Transcription failed. Check the server log.');
+    }
+    if (!is_string($data['text'] ?? null)) throw new HttpError(502, 'Transcription service returned an invalid response.');
+
+    error_log(sprintf('Selix Scribe: %.2fs, %d Ko', microtime(true) - $startedAt, intdiv(strlen($audio), 1024)));
+    // Scribe entoure parfois le texte de marques de direction invisibles.
+    return trim((string) preg_replace('/[\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $data['text']));
+}
+
+/** Conserve un message vocal pour pouvoir le réécouter dans la conversation. */
+function save_conversation_audio(string $userId, string $mime, string $bytes): string
+{
+    $audioId = new_id('audio');
+    $stmt = db()->prepare('INSERT INTO selix_audio (id, user_id, mime, content, created_at) VALUES (?, ?, ?, ?, ?)');
+    $stmt->bindValue(1, $audioId);
+    $stmt->bindValue(2, $userId);
+    $stmt->bindValue(3, $mime);
+    $stmt->bindValue(4, $bytes, PDO::PARAM_LOB);
+    $stmt->bindValue(5, now_ms());
+    $stmt->execute();
+    return $audioId;
+}
 
 function handle_transcription(array $user): array
 {
+    $key = elevenlabs_api_key();
+    if ($key === '') throw new HttpError(503, 'Transcription is not configured. Set ELEVENLABS_API_KEY on the server.');
+
     rate_limit('transcribe:' . $user['id'], 30, 3600);
     $file = $_FILES['audio'] ?? null;
     if (!is_array($file)) throw new HttpError(400, 'Audio file is missing.');
@@ -220,51 +315,14 @@ function handle_transcription(array $user): array
     ];
     if (!isset($mimeTypes[$extension])) throw new HttpError(415, 'Audio format is not supported.');
 
-    $handle = fopen($path, 'rb');
-    if ($handle === false) throw new HttpError(400, 'Could not read the audio recording.');
+    $audio = file_get_contents($path);
+    if ($audio === false) throw new HttpError(400, 'Could not read the audio recording.');
 
-    // Le modèle large peut dépasser la limite PHP standard de 30 secondes sur CPU.
-    @set_time_limit(0);
-    $asrUrl = getenv('SELIX_ASR_URL') ?: 'http://127.0.0.1:8790/transcribe';
-    $client = new Client(['connect_timeout' => 5, 'timeout' => 600]);
-    $startedAt = microtime(true);
-    try {
-        $response = $client->post($asrUrl, [
-            'multipart' => [[
-                'name' => 'file',
-                'contents' => $handle,
-                'filename' => $filename,
-                'headers' => ['Content-Type' => $mimeTypes[$extension]],
-            ]],
-        ]);
-        $data = json_decode((string) $response->getBody(), true);
-        if (!is_array($data) || !is_string($data['text'] ?? null)) {
-            throw new HttpError(502, 'Local Whisper service returned an invalid response.');
-        }
-
-        // Whisper n'utilise pas le prompt Gemini ; aucun filtre d'écho du prompt ne s'applique ici.
-        return ['text' => trim($data['text'])];
-    } catch (ConnectException $error) {
-        $elapsed = round(microtime(true) - $startedAt, 1);
-        $context = $error->getHandlerContext();
-        error_log('Selix local Whisper transport (' . $elapsed . 's): ' . $error->getMessage());
-        $timedOut = (int) ($context['errno'] ?? 0) === 28
-            || preg_match('/timed?\s*out|timeout/i', $error->getMessage());
-        if ($timedOut) {
-            throw new HttpError(504, 'Whisper response timed out after ' . $elapsed . ' seconds. The transcription may still be running; check the Python terminal.');
-        }
-        throw new HttpError(502, 'Connection to Whisper failed or was interrupted after ' . $elapsed . ' seconds. Check the PHP terminal for the transport error.');
-    } catch (RequestException $error) {
-        error_log('Selix local Whisper request failed: ' . $error->getMessage());
-        if ($error->hasResponse()) {
-            throw new HttpError(502, 'Local Whisper received the audio but failed to process it. Check the ASR server log.');
-        }
-        throw new HttpError(502, 'Local Whisper service is unreachable. Start asr/asr_server.py and check SELIX_ASR_URL.');
-    } catch (GuzzleException $error) {
-        error_log('Selix local Whisper transcription: ' . $error->getMessage());
-        throw new HttpError(502, 'Local Whisper request failed. Check asr/asr_server.py and SELIX_ASR_URL.');
-    } finally {
-        if (is_resource($handle)) fclose($handle);
+    $text = scribe_transcribe($key, $audio, $filename, $mimeTypes[$extension]);
+    $out = ['text' => $text];
+    // store=1 : conserve l'enregistrement dans la même requête, pour que l'app n'envoie pas deux fois le fichier.
+    if (($_POST['store'] ?? '') === '1' && ($user['role'] ?? '') === 'user' && $extension !== 'flac' && $size <= 10 * 1024 * 1024) {
+        $out['audioId'] = save_conversation_audio((string) $user['id'], $mimeTypes[$extension], $audio);
     }
+    return $out;
 }
-

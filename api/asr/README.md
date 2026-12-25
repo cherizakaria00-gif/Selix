@@ -10,8 +10,9 @@ Arrêter l'ancien processus Uvicorn avec `Ctrl+C` avant de relancer le service.
 L'environnement `.venv-asr` reste dans `api`. La liste principale des dépendances
 est `asr/requirements.txt` ; le fichier `api/requirements-asr.txt` la référence.
 
-L'API PHP continue d'appeler `http://127.0.0.1:8790/transcribe`.
-La variable `SELIX_ASR_URL` peut remplacer cette URL.
+**Ce serveur n'est plus utilisé** : l'API PHP transcrit via ElevenLabs Scribe v3 (`src/transcribe.php`).
+Le dossier est conservé pour un éventuel retour en arrière. Avant, l'API PHP appelait `http://127.0.0.1:8790/transcribe`.
+La variable `SELIX_ASR_URL` pouvait remplacer cette URL ; elle n'est plus lue.
 
 Le serveur utilise faster-whisper et charge les poids locaux dans
 `asr/models/morocco-darija-whisper-ct2/`, avec `model.bin`, `config.json`,

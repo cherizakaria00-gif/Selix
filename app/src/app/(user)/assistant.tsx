@@ -114,9 +114,10 @@ function AudioPlayback({ uri }: { uri: string }) {
 }
 
 export default function Assistant() {
-  const { user, chat, sendMessage, sendAudioMessage, thinking, properties, profile, score, refreshProfile } = useApp();
+  const { user, chat, sendMessage, sendAudioMessage, thinking, properties, matchProfile, score, refreshProfile } = useApp();
   const [text, setText] = useState('');
-  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true, directory: 'document' });
+  // Voix : mono 64 kbit/s suffit à la transcription et divise par deux le fichier à envoyer.
+  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: true, directory: 'document' });
   const recorderState = useAudioRecorderState(recorder, 100);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const [transcribingAudio, setTranscribingAudio] = useState(false);
@@ -132,7 +133,7 @@ export default function Assistant() {
   const hadOpenSupport = useRef(false);
   const followingLatest = useRef(true);
   const scrollGestureActive = useRef(false);
-  const criteria = describeProfile(profile);
+  const criteria = describeProfile(matchProfile);
   const audioLevel = typeof recorderState.metering === 'number'
     ? Math.max(0.12, Math.min(1, (recorderState.metering + 60) / 60))
     : 0.2;

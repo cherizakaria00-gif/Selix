@@ -146,6 +146,8 @@ function support_profile(array $actor, string $id, ?array $changes = null): arra
             q('REPLACE INTO selix_docs (user_id, kind, data) VALUES (?, ?, ?)', [
                 $request['user_id'], 'profile', json_encode($values, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
             ]);
+            // Les critères du commercial priment : l'ancienne recherche de l'assistant ne doit plus les masquer dans le Matching.
+            chat_save_context($request['user_id'], chat_empty_context());
             $pdo->commit();
         }
         return $values;

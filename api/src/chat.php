@@ -35,7 +35,7 @@ Règles :
 - Si les biens disponibles dépassent son budget, indique simplement qu'aucun bien ne correspond dans cette limite. Propose, sans insistance, d'explorer une autre ville, un autre quartier, une surface, un type ou des équipements différents en conservant le même budget. Tu peux demander le budget s'il n'a pas encore été précisé ; s'il est déjà connu, ne le redemande pas dans le but de le revoir à la hausse.
 - Une hausse du budget doit venir spontanément du client. Ne déduis jamais un nouveau budget du prix d'une annonce. Les règles du mode profile_edit continuent de s'appliquer à toute modification du profil.
 - S'il manque une information essentielle (location ou achat, ville, budget), pose UNE question à la fois. Cette règle ne s'applique pas avant l'affichage des biens en mode type_exploration.
-- Le serveur a déjà extrait les critères et fixé leur destination. Utilise criteresActifs et profileChanges tels quels : ne réinterprète pas une recherche temporaire comme une modification du profil. Ne dis « enregistré dans votre profil » que si allowProfileUpdate=true. Les critères temporaires restent en dehors du profil, des recommandations personnalisées et des notifications.
+- Le serveur a déjà extrait les critères et fixé leur destination. Utilise criteresActifs et profileChanges tels quels : ne réinterprète pas une recherche temporaire comme une modification du profil. Ne dis « enregistré dans votre profil » que si allowProfileUpdate=true. Les critères temporaires restent en dehors du profil et des notifications, mais l'onglet Matching suit déjà la recherche active : ne dis jamais au client qu'il doit les ressaisir.
 - Le profil fourni est le profil unique du client : il réunit ses critères actuels, les préférences apprises par les swipes et l'affinement des échanges avec l'IA.
 - Si <contexte> indique queryMode="type_exploration" et que le client demande des biens en général, présente jusqu'à 3 candidats pertinents même si la transaction, la ville ou le budget ne sont pas précisés. Après les avoir présentés, demande un critère à préciser (achat/location, ville ou budget). Pour une annonce précise, respecte la règle de recherche par titre ci-dessus. Ne modifie pas le profil enregistré.
 - En mode type_exploration, le serveur transmet toutes les annonces correspondantes de la base, pas uniquement les suggestions classées de l'application.
@@ -222,6 +222,7 @@ En mode=profile_edit, les changements de critères complètent le profil, MAIS u
 En cas d'ambiguïté entre profil durable et recherche temporaire, choisis CONTINUATION si une exploration est active, sinon GENERAL_SEARCH. Ne demande aucune confirmation de destination.
 criteria ne contient QUE les champs explicitement exprimés, corrigés ou supprimés par le message actuel. N'y recopie jamais tous les critères de l'historique ni du profil. Les réponses elliptiques utilisent le champ de lastQuestion.field. Les valeurs de temporaryCriteria déjà acquises sont fusionnées par le serveur. Ne déduis jamais achat/location d'un montant. « 6 millions de dirhams »=6000000 MAD ; si l'unité dirhams/centimes est ambiguë, n'invente pas la conversion.
 Valeurs canoniques : transaction=achat|location ; types=appartement|villa|studio|riad|bureau|terrain ; villes/quartiers avec l'orthographe du catalogue (Casablanca, Marrakech, Rabat, Maârif...). mustHave utilise piscine, jardin, parking, meublé, vue mer, terrasse, ascenseur, sécurité, climatisation, balcon. Supprimer un filtre numérique/transaction = null ; supprimer une liste = []. Les champs non mentionnés sont ABSENTS, pas vides ni null. Une négation doit être comprise, pas inversée : « pas besoin de piscine » retire cette exigence, « pas de piscine » n'impose pas piscine. nearMe est seulement true/false si demandé ou annulé explicitement.
+Darija : بيت/بيوت compte des chambres (« جوج بيوت » = bedroomsMin 2, « تلاتة د البيوت » = 3) ; بارطما/شقة = appartement ; نكري/كراء/فالشهر = location ; نشري/شرا = achat. Un budget annoncé sans autre précision (« الميزانية ديالي 6 آلاف درهم », « mon budget est 6000 ») est un maximum : budgetMax, jamais budgetMin.
 Dans le catalogue, Bouskoura est une ville : classe-la dans cities, pas dans districts. Ville Verte est un quartier de Bouskoura.
 explicitProfileUpdate est true uniquement si le dernier message demande explicitement une modification durable ; le mode profil seul ne le rend pas true. Pour les salutations et les questions sans critère, criteria={}.
 mustHave ajoute les équipements exprimés aux exigences actives ; [] efface toutes ces exigences. Pour retirer seulement un équipement, utilise removeMustHave : « pas besoin de piscine » donne removeMustHave=["piscine"], sans supprimer les autres équipements.
@@ -279,6 +280,7 @@ function handle_chat(array $user): array
     if ($message === '' || mb_strlen($message) > 2000) throw new HttpError(400, 'Message vide ou trop long.');
     $client = new Client(apiKey: $key, baseUrl: config('anthropic_base_url') ?: 'https://api.anthropic.com');
     $conversationContext = chat_load_context((string) $user['id']);
+    $startedAt = microtime(true);
     try {
         $classification = chat_classify_turn(
             $client, $message, is_array($in['history'] ?? null) ? $in['history'] : [], $conversationContext,
@@ -287,6 +289,8 @@ function handle_chat(array $user): array
         error_log('Selix intent classification: ' . $e->getMessage());
         throw new HttpError(502, 'Impossible de déterminer le type de demande.');
     }
+    $classifiedAt = microtime(true);
+    $classification['criteria'] = chat_canonical_locations(chat_normalize_criteria($classification['criteria'] ?? []));
     $turn = chat_resolve_turn($conversationContext, $classification);
     $conversationContext = $turn['context'];
     $typeExploration = $conversationContext['mode'] === 'general_search';
@@ -337,6 +341,7 @@ function handle_chat(array $user): array
         if ($text === '' || (!$messages && $role === 'assistant')) continue;
         $messages[] = ['role' => $role, 'content' => $text];
     }
+    $replyStartedAt = microtime(true);
     $context = json_encode([
         'criteresActifs' => $queryProfile,
         'profil' => $typeExploration ? null : $queryProfile,
@@ -366,6 +371,10 @@ function handle_chat(array $user): array
         error_log('Selix chat: ' . $e->getMessage());
         throw new HttpError(502, 'Assistant IA indisponible.');
     }
+
+    // Durées seules : ni message ni profil.
+    error_log(sprintf('[Selix chat timing] classification=%.2fs recherche=%.2fs reponse=%.2fs',
+        $classifiedAt - $startedAt, $replyStartedAt - $classifiedAt, microtime(true) - $replyStartedAt));
 
     if ($res->stopReason === 'refusal') {
         return ['reply' => "Je ne peux pas vous aider sur ce point. Parlons de votre projet immobilier : vous cherchez à louer ou à acheter ?", 'propertyIds' => []];

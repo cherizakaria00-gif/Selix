@@ -52,10 +52,66 @@ function chat_normalize_criteria(mixed $input): array
     return $criteria;
 }
 
+/** Clé de comparaison d'un lieu : « Maarif », « maârif » et « MAÂRIF » sont identiques. */
+function chat_location_key(string $name): string
+{
+    $name = strtr(mb_strtolower(trim($name)), [
+        'à' => 'a', 'â' => 'a', 'ä' => 'a', 'á' => 'a', 'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
+        'î' => 'i', 'ï' => 'i', 'í' => 'i', 'ô' => 'o', 'ö' => 'o', 'ó' => 'o', 'û' => 'u', 'ü' => 'u', 'ù' => 'u', 'ú' => 'u', 'ç' => 'c',
+    ]);
+    return (string) preg_replace('/[^\p{L}\p{N}]+/u', '', $name);
+}
+
+/**
+ * Ramène villes et quartiers à l'orthographe du catalogue : le Matching de l'app compare les noms à l'identique.
+ * Un quartier classé par erreur parmi les villes (ou l'inverse) est replacé dans le bon champ.
+ */
+function chat_canonical_locations(array $criteria): array
+{
+    if (empty($criteria['cities']) && empty($criteria['districts'])) return $criteria;
+    $known = ['cities' => [], 'districts' => []];
+    foreach (q('SELECT data FROM selix_properties')->fetchAll(PDO::FETCH_COLUMN) as $json) {
+        $property = json_decode((string) $json, true);
+        foreach (['cities' => 'city', 'districts' => 'district'] as $field => $source) {
+            $name = trim((string) ($property[$source] ?? ''));
+            if ($name !== '') $known[$field][chat_location_key($name)] = $name;
+        }
+    }
+    $sorted = ['cities' => [], 'districts' => []];
+    foreach (['cities' => 'districts', 'districts' => 'cities'] as $field => $other) {
+        foreach ($criteria[$field] ?? [] as $name) {
+            $key = chat_location_key($name);
+            if (!isset($known[$field][$key]) && isset($known[$other][$key])) $sorted[$other][] = $known[$other][$key];
+            else $sorted[$field][] = $known[$field][$key] ?? $name;
+        }
+    }
+    foreach ($sorted as $field => $names) {
+        if ($names) $criteria[$field] = array_values(array_unique($names));
+        // Tout a été déplacé vers l'autre champ : [] signifierait « supprimer ce filtre ».
+        elseif (!empty($criteria[$field])) unset($criteria[$field]);
+    }
+    return $criteria;
+}
+
 /** Fusionne uniquement les champs exprimés ; aucune préférence enregistrée n'est ajoutée à une exploration. */
 function chat_merge_criteria(array $base, array $patch): array
 {
     if (array_key_exists('cities', $patch) && !array_key_exists('districts', $patch)) unset($base['districts']);
+    // Mêmes règles que matchingProfile() dans app/src/services/ai.ts.
+    $hasBudget = isset($patch['budgetMin']) || isset($patch['budgetMax']);
+    // Un budget d'achat n'a pas de sens pour une location, et inversement.
+    if (!empty($patch['transaction']) && !empty($base['transaction']) && $patch['transaction'] !== $base['transaction']) {
+        unset($base['budgetMin'], $base['budgetMax']);
+    } elseif ($hasBudget) {
+        // Une nouvelle borne qui contredit l'ancienne la remplace.
+        $min = $patch['budgetMin'] ?? $base['budgetMin'] ?? null;
+        $max = $patch['budgetMax'] ?? $base['budgetMax'] ?? null;
+        if ($min !== null && $max !== null && $min > $max) unset($base['budgetMin'], $base['budgetMax']);
+    }
+    // Studio, bureau et terrain : l'ancien nombre de chambres ne s'applique plus.
+    if (!empty($patch['types']) && !isset($patch['bedroomsMin']) && !array_diff($patch['types'], ['studio', 'bureau', 'terrain'])) {
+        unset($base['bedroomsMin']);
+    }
     foreach ($patch as $field => $value) {
         if ($field === 'removeMustHave') continue;
         if ($value === null) unset($base[$field]);

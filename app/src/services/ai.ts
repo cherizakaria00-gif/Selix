@@ -403,6 +403,47 @@ export function applyNeeds(profile: Profile, needs: Needs): Profile {
   return next;
 }
 
+const TYPES_WITHOUT_BEDROOMS: PropertyType[] = ['studio', 'bureau', 'terrain'];
+
+/**
+ * Profil utilisé par le Matching : le profil enregistré, sur lequel s'appliquent les critères de la
+ * recherche en cours dans l'assistant (budget, type, chambres, lieu…). Le profil enregistré, les
+ * préférences apprises et les notifications ne sont pas modifiés.
+ * Mêmes règles de fusion que chat_merge_criteria() dans api/src/chat-context.php.
+ */
+export function matchingProfile(profile: Profile, context: ConversationContext): Profile {
+  if (context.mode !== 'general_search') return profile;
+  const c = context.temporaryCriteria ?? {};
+  const next: Profile = { ...profile };
+
+  if (c.transaction) {
+    // Un budget d'achat n'a pas de sens pour une location, et inversement.
+    if (profile.transaction && c.transaction !== profile.transaction) {
+      next.budgetMin = undefined;
+      next.budgetMax = undefined;
+    }
+    next.transaction = c.transaction;
+  }
+  if (c.budgetMin != null || c.budgetMax != null) {
+    next.budgetMin = c.budgetMin ?? undefined;
+    next.budgetMax = c.budgetMax ?? undefined;
+  }
+  if (c.cities || c.districts) {
+    // Un nouveau lieu remplace l'ancien couple ville/quartier ; un quartier seul donne sa ville.
+    next.districts = c.districts ?? [];
+    next.cities = c.cities?.length
+      ? c.cities
+      : Array.from(new Set(next.districts.flatMap((d) => DISTRICTS[d]?.city ?? [])));
+  }
+  if (c.types?.length) {
+    next.types = c.types;
+    if (c.types.every((type) => TYPES_WITHOUT_BEDROOMS.includes(type))) next.bedroomsMin = undefined;
+  }
+  if (c.bedroomsMin != null) next.bedroomsMin = c.bedroomsMin;
+  if (c.mustHave) next.mustHave = c.mustHave;
+  return next;
+}
+
 export function describeProfile(p: Profile) {
   const parts: string[] = [];
   if (p.transaction) parts.push(p.transaction === 'location' ? 'location' : 'achat');

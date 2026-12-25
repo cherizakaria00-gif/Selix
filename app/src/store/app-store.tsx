@@ -9,10 +9,12 @@ import {
   emptyProfile,
   emptyConversationContext,
   learnFromSwipe,
+  matchingProfile,
   normalizeProfile,
   parseNeeds,
   rankProperties,
   scoreProperty,
+  type AssistantOutput,
   type Scored,
 } from '@/services/ai';
 import * as api from '@/services/api';
@@ -41,6 +43,8 @@ type AppState = {
   /** Vus / likes / visites par bien (promoteur : ses biens ; super admin : tous). */
   stats: PropertyStats[];
   profile: Profile;
+  /** Profil + critères de la recherche en cours dans l'assistant : c'est lui qui classe le Matching. */
+  matchProfile: Profile;
   chat: ChatMessage[];
   conversationContext: ConversationContext;
   thinking: boolean;
@@ -213,12 +217,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => new Set(mySwipes.filter((s) => s.action === 'dislike').map((s) => s.propertyId)),
     [mySwipes],
   );
+  const matchProfile = useMemo(() => matchingProfile(profile, conversationContext), [profile, conversationContext]);
   const deck = useMemo(() => {
     const swiped = new Set(mySwipes.map((s) => s.propertyId));
-    return rankProperties(profile, properties, { exclude: swiped, position }).filter(
+    return rankProperties(matchProfile, properties, { exclude: swiped, position }).filter(
       (s) => s.property.status === 'disponible',
     );
-  }, [profile, properties, mySwipes, position]);
+  }, [matchProfile, properties, mySwipes, position]);
 
   /** Biens surveillés pour les alertes de proximité : aimés ou très compatibles. */
   const nearbyCandidates = useMemo(
@@ -304,6 +309,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (user) await api.saveProfile(user.id, normalized).catch(() => undefined);
   }
 
+  /** Reprend le contexte et le profil renvoyés par l'assistant, sans perdre un swipe fait pendant sa réponse. */
+  async function applyAssistantOutput(out: AssistantOutput, profileBefore: Profile) {
+    if (out.conversationContext) setConversationContext(out.conversationContext);
+    if (!out.allowProfileUpdate) return;
+    const swipedMeanwhile = profileRef.current !== profileBefore;
+    const next = normalizeProfile({ ...out.profile, learned: swipedMeanwhile ? profileRef.current.learned : out.profile.learned });
+    // Le swipe a renvoyé au serveur les anciens critères : il faut y remettre les nouveaux.
+    if (swipedMeanwhile) return persistProfile(next);
+    profileRef.current = next;
+    setProfile(next);
+  }
+
   function resetSession() {
     pushTokenRef.current = null;
     setUser(null);
@@ -326,6 +343,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     leads,
     stats,
     profile,
+    matchProfile,
     chat,
     conversationContext,
     thinking,
@@ -335,7 +353,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     likedIds,
     dislikedIds,
     deck,
-    score: (p) => scoreProperty(profile, p, position),
+    score: (p) => scoreProperty(matchProfile, p, position),
 
     async login(email, password) {
       const u = await api.login(email, password);
@@ -399,12 +417,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setChat(history);
       setThinking(true);
       try {
-        const out = await askAssistant({ text, history: chat, profile: profileRef.current, properties, dislikedIds, position, conversationContext });
-        if (out.conversationContext) setConversationContext(out.conversationContext);
-        if (out.allowProfileUpdate) {
-          profileRef.current = normalizeProfile(out.profile);
-          setProfile(profileRef.current);
-        }
+        const profileBefore = profileRef.current;
+        const out = await askAssistant({ text, history: chat, profile: profileBefore, properties, dislikedIds, position, conversationContext });
+        await applyAssistantOutput(out, profileBefore);
         const reply: ChatMessage = {
           id: api.uid('m'),
           role: 'assistant',
@@ -430,16 +445,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let persistableHistory = visibleHistory;
       setThinking(true);
       try {
-        const audioId = await api.uploadConversationAudio(audioUri);
-        userMsg.audioId = audioId;
-        persistableHistory = [...chat, userMsg];
-        await api.saveChat(user.id, persistableHistory);
-        const transcript = (await api.transcribeAudio(audioUri)).trim();
+        // Un seul envoi du fichier : le serveur le transcrit et le conserve.
+        const transcription = await api.transcribeAudio(audioUri);
+        userMsg.audioId = transcription.audioId ?? await api.uploadConversationAudio(audioUri);
+        const transcript = transcription.text.trim();
         if (!transcript) throw new Error('Aucune parole détectée dans cet enregistrement.');
         const historyWithTranscript = [...chat, { ...userMsg, text: transcript }];
         persistableHistory = historyWithTranscript;
         setChat(historyWithTranscript);
-        const out = await askAssistant({ text: transcript, history: chat, profile: profileRef.current, properties, dislikedIds, position, conversationContext, inputMode: 'audio' });
+        // Sauvegarde en parallèle de la réponse IA ; attendue avant la sauvegarde finale pour garder l'ordre.
+        const transcriptSaved = api.saveChat(user.id, historyWithTranscript).catch(() => undefined);
+        const profileBefore = profileRef.current;
+        const out = await askAssistant({ text: transcript, history: chat, profile: profileBefore, properties, dislikedIds, position, conversationContext, inputMode: 'audio' });
         audioClarificationAttempts.current = out.needsClarification ? audioClarificationAttempts.current + 1 : 0;
         if (audioClarificationAttempts.current >= 2 && !out.supportRequest) {
           await api.createSupportRequest('unclear_audio', transcript);
@@ -447,11 +464,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           out.propertyIds = [];
           audioClarificationAttempts.current = 0;
         }
-        if (out.conversationContext) setConversationContext(out.conversationContext);
-        if (out.allowProfileUpdate) {
-          profileRef.current = normalizeProfile(out.profile);
-          setProfile(profileRef.current);
-        }
+        await applyAssistantOutput(out, profileBefore);
         const reply: ChatMessage = {
           id: api.uid('m'),
           role: 'assistant',
@@ -461,8 +474,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         const next = [...historyWithTranscript, reply];
         setChat(next);
+        await transcriptSaved;
         await api.saveChat(user.id, next).catch(() => undefined);
       } catch (error) {
+        // Transcription en échec : l'enregistrement reste réécoutable dans la conversation.
+        if (!userMsg.audioId) userMsg.audioId = await api.uploadConversationAudio(audioUri).catch(() => undefined);
         await api.saveChat(user.id, persistableHistory).catch(() => undefined);
         throw error;
       } finally {
@@ -480,6 +496,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (JSON.stringify(next) !== JSON.stringify(profileRef.current)) {
         profileRef.current = next;
         setProfile(next);
+        // Un commercial a pu modifier les critères : le serveur a alors clos la recherche en cours.
+        setConversationContext(await api.getConversationContext().catch(() => null) ?? emptyConversationContext());
       }
     },
 
