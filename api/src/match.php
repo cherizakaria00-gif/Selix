@@ -8,6 +8,22 @@
 declare(strict_types=1);
 
 const MATCH_THRESHOLD = 65;
+/** Score maximal d'un bien auquel il manque au moins un critère demandé : les goûts appris ne le compensent pas. */
+const INCOMPLETE_MATCH_MAX = 85;
+
+/** Vrai si le bien respecte chaque critère demandé par le client. */
+function meets_all_criteria(array $profile, array $p): bool
+{
+    $price = (float) $p['price'];
+    return (empty($profile['transaction']) || $profile['transaction'] === $p['transaction'])
+        && (empty($profile['budgetMax']) || $price <= $profile['budgetMax'])
+        && (empty($profile['budgetMin']) || $price >= $profile['budgetMin'])
+        && (empty($profile['cities']) || in_array($p['city'], $profile['cities'], true))
+        && (empty($profile['districts']) || in_array($p['district'], $profile['districts'], true))
+        && (empty($profile['types']) || in_array($p['type'], $profile['types'], true))
+        && (empty($profile['bedroomsMin']) || $p['bedrooms'] >= $profile['bedroomsMin'])
+        && !array_diff($profile['mustHave'] ?? [], $p['features']);
+}
 
 function clampf(float $v, float $min, float $max): float
 {
@@ -64,5 +80,5 @@ function score_property(array $profile, array $p): int
 
     if ($p['status'] !== 'disponible') $s -= 30;
 
-    return (int) round(clampf($s, 0, 100));
+    return (int) round(clampf($s, 0, meets_all_criteria($profile, $p) ? 100 : INCOMPLETE_MATCH_MAX));
 }
