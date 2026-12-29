@@ -14,18 +14,21 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
-/** Durée maximale de tous les appels à Claude d'une même requête /chat, relances comprises. */
-const CLAUDE_BUDGET_SECONDS = 50.0;
-/** Durée maximale d'un seul essai : laisse le temps d'une relance si le premier reste bloqué. */
-const CLAUDE_ATTEMPT_SECONDS = 30.0;
+/** Durée maximale de tous les appels à Claude d'une même requête /chat, relances comprises : sous 30 s, coupure la plus basse signalée sur App Platform. */
+const CLAUDE_BUDGET_SECONDS = 27.0;
+/** Durée maximale d'un premier essai : au-delà, il est considéré comme bloqué et relancé (voir chat_ask()). */
+const CLAUDE_ATTEMPT_SECONDS = 11.0;
 
 final class DeadlineHttpClient implements ClientInterface
 {
     private float $deadline;
+    /** Vrai dès qu'un appel de cette requête s'est bloqué : le suivant ne reprend pas le risque. */
+    public bool $stalled = false;
 
     public function __construct(
         float $budget = CLAUDE_BUDGET_SECONDS,
-        private float $attempt = CLAUDE_ATTEMPT_SECONDS,
+        /** Durée maximale du prochain essai ; null = tout le temps restant. */
+        public ?float $attempt = CLAUDE_ATTEMPT_SECONDS,
         private GuzzleClient $http = new GuzzleClient(),
     ) {
         $this->deadline = microtime(true) + $budget;
@@ -36,7 +39,7 @@ final class DeadlineHttpClient implements ClientInterface
         $remaining = $this->deadline - microtime(true);
         if ($remaining < 1) throw new ConnectException('Budget de temps Claude épuisé.', $request);
         $response = $this->http->send($request, [
-            'timeout' => min($this->attempt, $remaining),
+            'timeout' => min($this->attempt ?? $remaining, $remaining),
             'connect_timeout' => min(5, $remaining),
             'http_errors' => false,
             'allow_redirects' => false,

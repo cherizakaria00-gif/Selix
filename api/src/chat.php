@@ -13,6 +13,7 @@
 declare(strict_types=1);
 
 use Anthropic\Client;
+use Anthropic\Core\Exceptions\APIConnectionException;
 use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\InternalServerException;
 use Anthropic\Core\Exceptions\RateLimitException;
@@ -22,17 +23,39 @@ const CHAT_MODEL = 'claude-opus-5-5';
 /**
  * Appel à Claude. SELIX_CHAT_FAST=1 : même modèle, réponses générées plus vite, au tarif « fast » (plus cher).
  * Si la capacité rapide est épuisée, la requête repart aussitôt à la vitesse normale.
+ *
+ * Claude compile le schéma JSON imposé avant de répondre, ce qui peut bloquer l'appel. Un premier essai
+ * bloqué ou refusé pour surcharge est donc relancé avec le même schéma donné en consigne, sans compilation.
  */
-function chat_ask(Client $client, array $params): object
+function chat_ask(Client $client, DeadlineHttpClient $http, array $params): object
 {
-    if (getenv('SELIX_CHAT_FAST') === '1') {
+    if (!$http->stalled) {
+        $http->attempt = CLAUDE_ATTEMPT_SECONDS;
         try {
-            return $client->beta->messages->create(...$params, speed: 'fast', requestOptions: ['maxRetries' => 0]);
-        } catch (RateLimitException | InternalServerException $e) {
-            error_log('Selix chat, vitesse rapide indisponible : ' . $e::class);
+            if (getenv('SELIX_CHAT_FAST') === '1') {
+                try {
+                    return $client->beta->messages->create(...$params, speed: 'fast', requestOptions: ['maxRetries' => 0]);
+                } catch (RateLimitException | InternalServerException $e) {
+                    error_log('Selix chat, vitesse rapide indisponible : ' . $e::class);
+                }
+            }
+            return $client->beta->messages->create(...$params, requestOptions: ['maxRetries' => 0]);
+        } catch (APIConnectionException | RateLimitException | InternalServerException $e) {
+            $http->stalled = $e instanceof APIConnectionException;
+            error_log('Selix chat, relance sans schéma compilé : ' . $e::class);
         }
     }
-    return $client->beta->messages->create(...$params);
+    $schema = json_encode($params['outputConfig']['format']['schema'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    unset($params['outputConfig']['format']);
+    $params['system'][] = ['type' => 'text', 'text' => "Réponds uniquement par un objet JSON valide, sans texte autour ni markdown, conforme à ce schéma :\n" . $schema];
+    $http->attempt = null;
+    return $client->beta->messages->create(...$params, requestOptions: ['maxRetries' => 1]);
+}
+
+/** Objet JSON d'une réponse de Claude, même entouré de texte ou d'un bloc markdown (relance sans schéma compilé). */
+function chat_json(string $text): mixed
+{
+    return json_decode($text, true) ?? (preg_match('/\{.*\}/s', $text, $m) ? json_decode($m[0], true) : null);
 }
 
 const CHAT_SYSTEM = <<<'TXT'
@@ -210,7 +233,7 @@ function chat_candidates_for_search(array $user, array $profile, ?array $positio
 }
 
 /** Classe le tour dans les trois catégories et extrait uniquement les critères du message actuel. */
-function chat_classify_turn(Client $client, string $message, array $history, array $conversationContext): array
+function chat_classify_turn(Client $client, DeadlineHttpClient $http, string $message, array $history, array $conversationContext): array
 {
     $messages = [];
     foreach (array_slice($history, -6) as $item) {
@@ -262,7 +285,7 @@ Dans le catalogue, Bouskoura est une ville : classe-la dans cities, pas dans dis
 explicitProfileUpdate est true uniquement si le dernier message demande explicitement une modification durable ; le mode profil seul ne le rend pas true. Pour les salutations et les questions sans critère, criteria={}.
 mustHave ajoute les équipements exprimés aux exigences actives ; [] efface toutes ces exigences. Pour retirer seulement un équipement, utilise removeMustHave : « pas besoin de piscine » donne removeMustHave=["piscine"], sans supprimer les autres équipements.
 TXT;
-    $res = chat_ask($client, [
+    $res = chat_ask($client, $http, [
         'model' => CHAT_MODEL,
         'maxTokens' => 1200,
         'system' => [['type' => 'text', 'text' => $instructions, 'cacheControl' => ['type' => 'ephemeral']]],
@@ -274,7 +297,7 @@ TXT;
     chat_log_usage('classification', $res);
     foreach ($res->content as $block) {
         if ($block->type === 'text') {
-            $data = json_decode($block->text, true);
+            $data = chat_json($block->text);
             if (is_array($data)) {
                 // Seuls les critères annoncés dans champs comptent ; les autres sont du remplissage.
                 $data['criteria'] = array_intersect_key((array) ($data['criteria'] ?? []), array_flip((array) ($data['champs'] ?? [])));
@@ -319,16 +342,17 @@ function handle_chat(array $user): array
     $message = trim((string) ($in['message'] ?? ''));
     if ($message === '' || mb_strlen($message) > 2000) throw new HttpError(400, 'Message vide ou trop long.');
     // Budget de temps commun aux deux appels : l'API répond toujours avant la coupure de l'hébergeur (504).
+    $http = new DeadlineHttpClient();
     $client = new Client(
         apiKey: $key,
         baseUrl: config('anthropic_base_url') ?: 'https://api.anthropic.com',
-        requestOptions: ['transporter' => new DeadlineHttpClient()],
+        requestOptions: ['transporter' => $http],
     );
     $conversationContext = chat_load_context((string) $user['id']);
     $startedAt = microtime(true);
     try {
         $classification = chat_classify_turn(
-            $client, $message, is_array($in['history'] ?? null) ? $in['history'] : [], $conversationContext,
+            $client, $http, $message, is_array($in['history'] ?? null) ? $in['history'] : [], $conversationContext,
         );
     } catch (APIException $e) {
         error_log(sprintf('Selix intent classification (%.1fs): %s', microtime(true) - $startedAt, $e->getMessage()));
@@ -427,7 +451,7 @@ function handle_chat(array $user): array
     $messages[] = ['role' => 'user', 'content' => "<contexte>\n$context\n</contexte>\n\n$message"];
 
     try {
-        $res = chat_ask($client, [
+        $res = chat_ask($client, $http, [
             'model' => CHAT_MODEL,
             'maxTokens' => 4000,
             'system' => [['type' => 'text', 'text' => CHAT_SYSTEM, 'cacheControl' => ['type' => 'ephemeral']]],
@@ -454,7 +478,7 @@ function handle_chat(array $user): array
     $data = null;
     foreach ($res->content as $block) {
         if ($block->type === 'text') {
-            $data = json_decode($block->text, true);
+            $data = chat_json($block->text);
             break;
         }
     }
