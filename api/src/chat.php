@@ -318,7 +318,12 @@ function handle_chat(array $user): array
     $in = body();
     $message = trim((string) ($in['message'] ?? ''));
     if ($message === '' || mb_strlen($message) > 2000) throw new HttpError(400, 'Message vide ou trop long.');
-    $client = new Client(apiKey: $key, baseUrl: config('anthropic_base_url') ?: 'https://api.anthropic.com');
+    // Budget de temps commun aux deux appels : l'API répond toujours avant la coupure de l'hébergeur (504).
+    $client = new Client(
+        apiKey: $key,
+        baseUrl: config('anthropic_base_url') ?: 'https://api.anthropic.com',
+        requestOptions: ['transporter' => new DeadlineHttpClient()],
+    );
     $conversationContext = chat_load_context((string) $user['id']);
     $startedAt = microtime(true);
     try {
@@ -326,7 +331,7 @@ function handle_chat(array $user): array
             $client, $message, is_array($in['history'] ?? null) ? $in['history'] : [], $conversationContext,
         );
     } catch (APIException $e) {
-        error_log('Selix intent classification: ' . $e->getMessage());
+        error_log(sprintf('Selix intent classification (%.1fs): %s', microtime(true) - $startedAt, $e->getMessage()));
         throw new HttpError(502, 'Impossible de déterminer le type de demande.');
     }
     $classifiedAt = microtime(true);
@@ -433,7 +438,8 @@ function handle_chat(array $user): array
             'betas' => ['server-side-fallback-2026-07-01'],
         ]);
     } catch (APIException $e) {
-        error_log('Selix chat: ' . $e->getMessage());
+        error_log(sprintf('Selix chat (classification %.1fs, réponse %.1fs): %s',
+            $classifiedAt - $startedAt, microtime(true) - $replyStartedAt, $e->getMessage()));
         throw new HttpError(502, 'Assistant IA indisponible.');
     }
 

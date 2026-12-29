@@ -106,12 +106,18 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!res.ok) {
     if (res.status === 401 && t) await setToken(null);
-    const detail = data?.error ?? (responseText.slice(0, 400) || res.statusText);
+    if (!data?.error) {
+      // Page HTML du proxy (504…) : dans le journal pour le diagnostic, jamais à l'écran.
+      console.warn(`[Selix API] HTTP ${res.status} pendant ${method} ${path} :`, responseText.slice(0, 400));
+      throw new ApiError(res.status, 'Le serveur met trop de temps à répondre ou est indisponible. Réessayez dans un instant.');
+    }
+    const detail = data.error;
     throw new ApiError(res.status, `HTTP ${res.status} pendant ${method} ${path} — ${detail}`);
   }
   // Un JSON valide peut contenir `null` (par exemple /me/seen sans données enregistrées).
   if (responseText && !responseIsJson) {
-    throw new ApiError(res.status, `Réponse non JSON pendant ${method} ${path} — ${responseText.slice(0, 400)}`);
+    console.warn(`[Selix API] Réponse non JSON pendant ${method} ${path} :`, responseText.slice(0, 400));
+    throw new ApiError(res.status, 'Réponse inattendue du serveur. Réessayez dans un instant.');
   }
   return data as T;
 }
