@@ -128,3 +128,5 @@ export function Circle({
     />
   );
 }
+
+export const mapsAvailable = true;

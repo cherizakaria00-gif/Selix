@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { MapView, Marker } from '@/components/maps';
+import { MapView, Marker, mapsAvailable } from '@/components/maps';
 import { PropertyImage } from '@/components/property-card';
 import { VisitScheduler } from '@/components/visit-scheduler';
 import { Badge, Card, Empty, GradientButton, MatchBadge, Screen, SectionTitle } from '@/components/ui';
@@ -183,17 +183,21 @@ export default function PropertyDetails() {
             </>
           )}
 
-          <SectionTitle style={{ marginTop: 24 }}>Localisation</SectionTitle>
-          <View style={styles.map}>
-            <MapView
-              style={StyleSheet.absoluteFill}
-              initialRegion={{ latitude: property.latitude, longitude: property.longitude, latitudeDelta: 0.02, longitudeDelta: 0.02 }}
-              scrollEnabled={false}
-              zoomEnabled={false}
-              userInterfaceStyle="dark">
-              <Marker coordinate={{ latitude: property.latitude, longitude: property.longitude }} pinColor={Colors.magenta} />
-            </MapView>
-          </View>
+          {mapsAvailable && (
+            <>
+              <SectionTitle style={{ marginTop: 24 }}>Localisation</SectionTitle>
+              <View style={styles.map}>
+                <MapView
+                  style={StyleSheet.absoluteFill}
+                  initialRegion={{ latitude: property.latitude, longitude: property.longitude, latitudeDelta: 0.02, longitudeDelta: 0.02 }}
+                  scrollEnabled={false}
+                  zoomEnabled={false}
+                  userInterfaceStyle="dark">
+                  <Marker coordinate={{ latitude: property.latitude, longitude: property.longitude }} pinColor={Colors.magenta} />
+                </MapView>
+              </View>
+            </>
+          )}
         </View>
       </ScrollView>
 

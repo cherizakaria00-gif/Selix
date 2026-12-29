@@ -2,6 +2,7 @@ import { Redirect } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import { Tabs } from 'expo-router/js-tabs';
 
+import { mapsAvailable } from '@/components/maps';
 import { tabIcon, tabScreenOptions } from '@/components/tab-bar';
 import { Empty, GradientButton, Logo, Screen } from '@/components/ui';
 import { Colors } from '@/constants/theme';
@@ -30,7 +31,7 @@ export default function UserLayout() {
       />
       <Tabs.Screen
         name="map"
-        options={{ title: 'Carte', tabBarIcon: tabIcon('map') }}
+        options={{ title: 'Carte', tabBarIcon: tabIcon('map'), href: mapsAvailable ? undefined : null }}
       />
       <Tabs.Screen
         name="favorites"

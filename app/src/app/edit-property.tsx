@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ApprovalBadge, approvalOf } from '@/components/approval';
-import { MapView, Marker, type MapPressEvent } from '@/components/maps';
+import { MapView, Marker, mapsAvailable, type MapPressEvent } from '@/components/maps';
 import { PropertyImage } from '@/components/property-card';
 import { Chip, Field, GradientButton, Header, KeyboardAware, Screen } from '@/components/ui';
 import { Colors, Radius } from '@/constants/theme';
@@ -258,22 +258,28 @@ export default function EditProperty() {
           )}
 
           <Text style={styles.label}>Position du bien (pour les alertes de proximité)</Text>
-          <Text style={styles.help}>Touchez la carte pour placer le bien, ou utilisez votre position si vous êtes sur place.</Text>
-          <View style={styles.map}>
-            <MapView
-              key={loadedId ?? 'new'}
-              style={StyleSheet.absoluteFill}
-              initialRegion={
-                hasPin ? { latitude: p.latitude, longitude: p.longitude, latitudeDelta: 0.03, longitudeDelta: 0.03 } : MOROCCO_REGION
-              }
-              userInterfaceStyle="dark"
-              onPress={(e: MapPressEvent) => {
-                const { latitude, longitude } = e.nativeEvent.coordinate;
-                setP((prev) => ({ ...prev, latitude, longitude }));
-              }}>
-              {hasPin && <Marker coordinate={{ latitude: p.latitude, longitude: p.longitude }} pinColor={Colors.magenta} />}
-            </MapView>
-          </View>
+          <Text style={styles.help}>
+            {mapsAvailable
+              ? 'Touchez la carte pour placer le bien, ou utilisez votre position si vous êtes sur place.'
+              : 'Sur place, utilisez « Ma position ». Sinon, placez le bien depuis app.selix.io.'}
+          </Text>
+          {mapsAvailable && (
+            <View style={styles.map}>
+              <MapView
+                key={loadedId ?? 'new'}
+                style={StyleSheet.absoluteFill}
+                initialRegion={
+                  hasPin ? { latitude: p.latitude, longitude: p.longitude, latitudeDelta: 0.03, longitudeDelta: 0.03 } : MOROCCO_REGION
+                }
+                userInterfaceStyle="dark"
+                onPress={(e: MapPressEvent) => {
+                  const { latitude, longitude } = e.nativeEvent.coordinate;
+                  setP((prev) => ({ ...prev, latitude, longitude }));
+                }}>
+                {hasPin && <Marker coordinate={{ latitude: p.latitude, longitude: p.longitude }} pinColor={Colors.magenta} />}
+              </MapView>
+            </View>
+          )}
           <View style={[styles.cols, { alignItems: 'center', marginTop: 10 }]}>
             <Text style={[styles.help, { flex: 1, marginBottom: 0 }]}>
               {hasPin ? ` ${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}` : 'Aucune position'}
