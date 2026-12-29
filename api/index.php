@@ -14,7 +14,6 @@ require __DIR__ . '/src/lib.php';
 require __DIR__ . '/src/push.php';
 require __DIR__ . '/src/chat-context.php';
 require __DIR__ . '/src/support.php';
-require __DIR__ . '/src/claude-http.php';
 require __DIR__ . '/src/chat.php';
 require __DIR__ . '/src/transcribe.php';
 require __DIR__ . '/src/spaces.php';

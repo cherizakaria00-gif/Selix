@@ -121,23 +121,6 @@ export type Scored = {
   alternative?: string[];
 };
 
-/** Score maximal d'un bien auquel il manque au moins un critère demandé : les goûts appris ne le compensent pas. */
-const INCOMPLETE_MATCH_MAX = 85;
-
-/** Vrai si le bien respecte chaque critère demandé par le client. Copie serveur : api/src/match.php. */
-function meetsAllCriteria(profile: Profile, p: Property): boolean {
-  return (
-    (!profile.transaction || profile.transaction === p.transaction) &&
-    (!profile.budgetMax || p.price <= profile.budgetMax) &&
-    (!profile.budgetMin || p.price >= profile.budgetMin) &&
-    (!profile.cities.length || profile.cities.includes(p.city)) &&
-    (!profile.districts.length || profile.districts.includes(p.district)) &&
-    (!profile.types.length || profile.types.includes(p.type)) &&
-    (!profile.bedroomsMin || p.bedrooms >= profile.bedroomsMin) &&
-    profile.mustHave.every((f) => p.features.includes(f))
-  );
-}
-
 export function scoreProperty(profile: Profile, p: Property, position?: Coords | null): Scored {
   let s = 50;
   const reasons: string[] = [];
@@ -221,8 +204,7 @@ export function scoreProperty(profile: Profile, p: Property, position?: Coords |
     if (distance <= profile.radiusKm) reasons.unshift('Tout près de vous');
   }
 
-  const max = meetsAllCriteria(profile, p) ? 100 : INCOMPLETE_MATCH_MAX;
-  return { property: p, score: Math.round(clamp(s, 0, max)), reasons: reasons.slice(0, 3), distance };
+  return { property: p, score: Math.round(clamp(s, 0, 100)), reasons: reasons.slice(0, 3), distance };
 }
 
 export function rankProperties(
