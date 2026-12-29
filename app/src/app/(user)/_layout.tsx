@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Tabs } from 'expo-router/js-tabs';
 
 import { mapsAvailable } from '@/components/maps';
-import { tabIcon, tabScreenOptions } from '@/components/tab-bar';
+import { tabIcon, useTabScreenOptions } from '@/components/tab-bar';
 import { Empty, GradientButton, Logo, Screen } from '@/components/ui';
 import { Colors } from '@/constants/theme';
 import { useApp } from '@/store/app-store';
@@ -11,6 +11,7 @@ import { isWeb } from '@/utils/platform';
 
 export default function UserLayout() {
   const { user, likedIds, logout } = useApp();
+  const tabScreenOptions = useTabScreenOptions();
   if (!user) return <Redirect href="/welcome" />;
   // Le personnel (admin, commercial, promoteur) retrouve son espace : « / » choisit la bonne page.
   if (user.role !== 'user') return <Redirect href="/" />;

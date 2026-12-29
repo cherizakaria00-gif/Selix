@@ -3,7 +3,7 @@ import { Tabs } from 'expo-router/js-tabs';
 import { useEffect, useState } from 'react';
 
 import { AdminSidebar } from '@/components/admin-sidebar';
-import { tabIcon, tabScreenOptions } from '@/components/tab-bar';
+import { tabIcon, useTabScreenOptions } from '@/components/tab-bar';
 import { getSupportRequests } from '@/services/api';
 import { useApp } from '@/store/app-store';
 import { isWeb, useIsDesktop } from '@/utils/platform';
@@ -18,6 +18,7 @@ import { isWeb, useIsDesktop } from '@/utils/platform';
 export default function StaffLayout() {
   const { user, leads, properties } = useApp();
   const desktop = useIsDesktop();
+  const tabScreenOptions = useTabScreenOptions();
   const [urgentCount, setUrgentCount] = useState(0);
   useEffect(() => {
     if (user?.role !== 'admin' && user?.role !== 'commercial') return;
