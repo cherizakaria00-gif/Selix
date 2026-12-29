@@ -38,6 +38,8 @@ sur le serveur à partir de `selix-api/config.php`.
 
 ## Localisation en arrière-plan
 
+> iOS seulement pour l’instant : la version Android ne demande pas la position en arrière-plan (règles Google Play), les alertes y fonctionnent app ouverte.
+
 | | App ouverte | App fermée |
 | --- | --- | --- |
 | Expo Go | ✅ alertes de proximité | ❌ (limite d'Expo Go) |

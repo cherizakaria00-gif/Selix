@@ -31,8 +31,10 @@
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
         "POST_NOTIFICATIONS"
+      ],
+      "blockedPermissions": [
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -56,7 +58,7 @@
           "locationAlwaysAndWhenInUsePermission": "Selix utilise votre position, même en arrière-plan, pour vous prévenir quand un bien qui vous correspond est à proximité.",
           "locationWhenInUsePermission": "Selix utilise votre position pour vous montrer les biens autour de vous.",
           "isIosBackgroundLocationEnabled": true,
-          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": false,
           "isAndroidForegroundServiceEnabled": false
         }
       ],
@@ -77,7 +79,8 @@
         "expo-audio",
         {
           "microphonePermission": "Selix a besoin du microphone pour enregistrer et transcrire votre recherche immobilière.",
-          "recordAudioAndroid": true
+          "recordAudioAndroid": true,
+          "enableBackgroundPlayback": false
         }
       ],
       "expo-secure-store",

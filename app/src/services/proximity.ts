@@ -4,6 +4,7 @@
  * - App ouverte (y compris Expo Go) : suivi de position au premier plan + calcul de distance.
  * - App fermée / en arrière-plan : géofencing natif (une zone par bien correspondant).
  *   Nécessite un build de développement ou de production, Expo Go ne le permet pas.
+ *   iOS seulement : la version Android ne demande pas la position en arrière-plan (règles Google Play).
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
@@ -17,6 +18,8 @@ import { notifyNearby } from '@/services/notifications';
 import type { Property } from '@/types';
 
 export const GEOFENCE_TASK = 'selix-geofence';
+/** Alertes app fermée : iOS seulement, voir blockedPermissions dans app.json. */
+export const backgroundAlertsAvailable = Platform.OS === 'ios';
 export const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
 const NOTIFIED_KEY = 'selix:nearby-notified';
@@ -89,7 +92,7 @@ export async function syncBackgroundGeofences(
   radiusKm: number,
   enabled: boolean,
 ): Promise<BackgroundStatus> {
-  if (Platform.OS === 'web') return 'off';
+  if (!backgroundAlertsAvailable) return 'off';
   if (isExpoGo) return 'expo-go';
   const started = await Location.hasStartedGeofencingAsync(GEOFENCE_TASK).catch(() => false);
   if (!enabled || !candidates.length) {

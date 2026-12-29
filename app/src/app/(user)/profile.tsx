@@ -1,12 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Card, Chip, GradientButton, Header, Screen, SectionTitle } from '@/components/ui';
 import { Colors } from '@/constants/theme';
 import { describeProfile } from '@/services/ai';
-import { isExpoGo } from '@/services/proximity';
+import { backgroundAlertsAvailable, isExpoGo } from '@/services/proximity';
 import { useApp } from '@/store/app-store';
 import { confirmAction, notify, openPrivacyPolicy } from '@/utils/platform';
 
@@ -125,7 +125,7 @@ export default function Profile() {
               Localisation {locationGranted ? 'activée' : 'désactivée'}
             </Text>
           </View>
-          {locationGranted && (
+          {locationGranted && backgroundAlertsAvailable && (
             <View style={styles.status}>
               <Ionicons name="moon" size={16} color={Colors.textMuted} />
               <Text style={styles.statusText}>Arrière-plan : {bgText}</Text>
@@ -134,10 +134,10 @@ export default function Profile() {
           {!locationGranted && (
             <GradientButton label="Activer la localisation" icon="navigate" onPress={enableLocation} style={{ marginTop: 12 }} />
           )}
-          {locationGranted && backgroundStatus === 'denied' && Platform.OS !== 'web' && (
+          {locationGranted && backgroundStatus === 'denied' && (
             <GradientButton label="Activer les alertes app fermée" icon="notifications-outline" onPress={allowBackgroundAlerts} style={{ marginTop: 12 }} />
           )}
-          {locationGranted && backgroundStatus === 'denied' && Platform.OS !== 'web' && (
+          {locationGranted && backgroundStatus === 'denied' && (
             <GradientButton
               label="Ouvrir les réglages"
               variant="ghost"
